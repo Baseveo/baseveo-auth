@@ -1,0 +1,59 @@
+# baseforge-auth
+
+Authentification de Baseforge : inscription et connexion par email et mot de passe, sessions, émission et rafraîchissement des JWT.
+
+Fait partie de Baseforge, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseforge-docs/architecture.md`. Choix de sécurité : `baseforge-docs/decisions/0002-jetons-et-mots-de-passe.md`.
+
+## API
+
+Les routes n'ont pas de préfixe : le gateway publie le service sous `/auth/v1` et retire ce préfixe avant de transmettre.
+
+| Méthode et route | Corps | Réponse |
+| --- | --- | --- |
+| `POST /signup` | `{"email", "password"}` | 201 et une session |
+| `POST /token?grant_type=password` | `{"email", "password"}` | 200 et une session |
+| `POST /token?grant_type=refresh_token` | `{"refresh_token"}` | 200 et une nouvelle session |
+| `GET /user` | en-tête `Authorization: Bearer <access_token>` | 200 et l'utilisateur |
+| `POST /logout` | en-tête `Authorization: Bearer <access_token>` | 204 |
+| `GET /healthz` | | 200 |
+
+Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expires_at", "refresh_token", "user"}`. Les erreurs valent `{"error", "message"}`, avec pour `error` : `invalid_request`, `invalid_email`, `weak_password`, `email_taken`, `unsupported_grant_type`, `invalid_grant`, `invalid_token` ou `internal_error`.
+
+## Configuration
+
+| Variable | Défaut | Rôle |
+| --- | --- | --- |
+| `DATABASE_URL` | obligatoire | Postgres ; le service crée et migre le schéma `auth` au démarrage |
+| `JWT_SECRET` | obligatoire, 32 octets minimum | Clé HS256 partagée avec les services qui vérifient les jetons |
+| `JWT_ISSUER` | `baseforge-auth` | Claim `iss` |
+| `ACCESS_TOKEN_LIFETIME` | `15m` | Durée de vie des access tokens |
+| `REFRESH_TOKEN_LIFETIME` | `720h` | Durée de vie des refresh tokens |
+| `PORT` | `8001` | Port d'écoute |
+
+## Lancer
+
+```bash
+make build && DATABASE_URL=postgres://... JWT_SECRET=... ./bin/auth
+```
+
+## Vérifier
+
+```bash
+make check
+```
+
+Lance golangci-lint, les tests unitaires (avec le détecteur de race) puis la compilation.
+
+Tests d'intégration, sur un Postgres jetable (ils suppriment le schéma `auth`) :
+
+```bash
+docker run -d --rm --name baseforge-auth-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55460:5432 postgres:18
+BASEFORGE_AUTH_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:55460/postgres?sslmode=disable' make test-integration
+docker stop baseforge-auth-test-db
+```
+
+## Pas encore fait
+
+- Confirmation d'email, réinitialisation de mot de passe, magic links, OAuth.
+- Limitation de débit : prévue dans le gateway. Sans lui, la connexion par mot de passe est exposée au bruteforce.
+- `POST /signup` répond 409 quand l'email existe déjà, ce qui révèle les comptes existants. À corriger avec la confirmation d'email.

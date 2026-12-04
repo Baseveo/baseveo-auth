@@ -1,0 +1,218 @@
+package account
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/marcforlacroix/baseforge-auth/internal/accesstoken"
+)
+
+const maximumRequestBodyBytes = 1 << 20
+
+// AccessTokenVerifier checks access tokens presented as bearer tokens.
+type AccessTokenVerifier interface {
+	Verify(value string) (accesstoken.Claims, error)
+}
+
+// Handler serves the account HTTP API.
+type Handler struct {
+	service  *Service
+	verifier AccessTokenVerifier
+}
+
+// NewHandler returns the HTTP API for service.
+func NewHandler(service *Service, verifier AccessTokenVerifier) *Handler {
+	return &Handler{service: service, verifier: verifier}
+}
+
+// Register mounts the routes. They have no /auth/v1 prefix: the gateway strips it before forwarding.
+func (handler *Handler) Register(router *http.ServeMux) {
+	router.HandleFunc("POST /signup", handler.signUp)
+	router.HandleFunc("POST /token", handler.token)
+	router.HandleFunc("GET /user", handler.currentUser)
+	router.HandleFunc("POST /logout", handler.signOut)
+}
+
+type credentialsRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type refreshRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
+type userResponse struct {
+	ID        string    `json:"id"`
+	Email     string    `json:"email"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type sessionResponse struct {
+	AccessToken  string       `json:"access_token"`
+	TokenType    string       `json:"token_type"`
+	ExpiresIn    int64        `json:"expires_in"`
+	ExpiresAt    int64        `json:"expires_at"`
+	RefreshToken string       `json:"refresh_token"`
+	User         userResponse `json:"user"`
+}
+
+type errorResponse struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+}
+
+func (handler *Handler) signUp(writer http.ResponseWriter, request *http.Request) {
+	var body credentialsRequest
+	if !decodeBody(writer, request, &body) {
+		return
+	}
+
+	signedIn, err := handler.service.SignUp(request.Context(), body.Email, body.Password)
+	switch {
+	case errors.Is(err, ErrInvalidEmail):
+		writeError(writer, http.StatusUnprocessableEntity, "invalid_email", ErrInvalidEmail.Error())
+	case errors.Is(err, ErrWeakPassword):
+		writeError(writer, http.StatusUnprocessableEntity, "weak_password", err.Error())
+	case errors.Is(err, ErrEmailTaken):
+		writeError(writer, http.StatusConflict, "email_taken", ErrEmailTaken.Error())
+	case err != nil:
+		writeInternalError(writer, request, err)
+	default:
+		writeJSON(writer, http.StatusCreated, newSessionResponse(signedIn))
+	}
+}
+
+// token follows the OAuth 2.0 token endpoint shape: the grant type is chosen by grant_type.
+func (handler *Handler) token(writer http.ResponseWriter, request *http.Request) {
+	var (
+		signedIn SignedIn
+		err      error
+	)
+
+	switch request.URL.Query().Get("grant_type") {
+	case "password":
+		var body credentialsRequest
+		if !decodeBody(writer, request, &body) {
+			return
+		}
+		signedIn, err = handler.service.SignInWithPassword(request.Context(), body.Email, body.Password)
+	case "refresh_token":
+		var body refreshRequest
+		if !decodeBody(writer, request, &body) {
+			return
+		}
+		signedIn, err = handler.service.Refresh(request.Context(), body.RefreshToken)
+	default:
+		writeError(writer, http.StatusBadRequest, "unsupported_grant_type", "grant_type must be password or refresh_token")
+		return
+	}
+
+	switch {
+	case errors.Is(err, ErrInvalidCredentials), errors.Is(err, ErrInvalidRefreshToken):
+		writeError(writer, http.StatusBadRequest, "invalid_grant", err.Error())
+	case err != nil:
+		writeInternalError(writer, request, err)
+	default:
+		writeJSON(writer, http.StatusOK, newSessionResponse(signedIn))
+	}
+}
+
+func (handler *Handler) currentUser(writer http.ResponseWriter, request *http.Request) {
+	claims, authenticated := handler.authenticate(writer, request)
+	if !authenticated {
+		return
+	}
+
+	user, err := handler.service.CurrentUser(request.Context(), claims.Subject)
+	switch {
+	case errors.Is(err, ErrUserNotFound):
+		// The token is genuine but its user was deleted since.
+		writeUnauthorized(writer)
+	case err != nil:
+		writeInternalError(writer, request, err)
+	default:
+		writeJSON(writer, http.StatusOK, newUserResponse(user))
+	}
+}
+
+func (handler *Handler) signOut(writer http.ResponseWriter, request *http.Request) {
+	claims, authenticated := handler.authenticate(writer, request)
+	if !authenticated {
+		return
+	}
+
+	if err := handler.service.SignOut(request.Context(), claims.SessionID); err != nil {
+		writeInternalError(writer, request, err)
+		return
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (handler *Handler) authenticate(writer http.ResponseWriter, request *http.Request) (accesstoken.Claims, bool) {
+	value, found := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
+	if !found || value == "" {
+		writeUnauthorized(writer)
+		return accesstoken.Claims{}, false
+	}
+
+	claims, err := handler.verifier.Verify(value)
+	if err != nil {
+		writeUnauthorized(writer)
+		return accesstoken.Claims{}, false
+	}
+	return claims, true
+}
+
+func decodeBody(writer http.ResponseWriter, request *http.Request, target any) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, maximumRequestBodyBytes))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "request body must be a JSON object with the expected fields")
+		return false
+	}
+	return true
+}
+
+func newSessionResponse(signedIn SignedIn) sessionResponse {
+	return sessionResponse{
+		AccessToken:  signedIn.AccessToken,
+		TokenType:    "bearer",
+		ExpiresIn:    int64(signedIn.AccessTokenExpiresAt.Sub(signedIn.AccessTokenIssuedAt).Seconds()),
+		ExpiresAt:    signedIn.AccessTokenExpiresAt.Unix(),
+		RefreshToken: signedIn.RefreshToken,
+		User:         newUserResponse(signedIn.User),
+	}
+}
+
+func newUserResponse(user User) userResponse {
+	return userResponse{ID: user.ID, Email: user.Email, CreatedAt: user.CreatedAt.UTC()}
+}
+
+func writeUnauthorized(writer http.ResponseWriter) {
+	writer.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+	writeError(writer, http.StatusUnauthorized, "invalid_token", "missing, invalid or expired access token")
+}
+
+func writeInternalError(writer http.ResponseWriter, request *http.Request, err error) {
+	slog.ErrorContext(request.Context(), "request failed", "path", request.URL.Path, "error", err)
+	writeError(writer, http.StatusInternalServerError, "internal_error", "internal error")
+}
+
+func writeError(writer http.ResponseWriter, status int, code, message string) {
+	writeJSON(writer, status, errorResponse{Error: code, Message: message})
+}
+
+func writeJSON(writer http.ResponseWriter, status int, body any) {
+	writer.Header().Set("Content-Type", "application/json")
+	// Responses carry tokens or account data: no cache may keep them.
+	writer.Header().Set("Cache-Control", "no-store")
+	writer.WriteHeader(status)
+	if err := json.NewEncoder(writer).Encode(body); err != nil {
+		slog.Warn("response not written", "error", err)
+	}
+}
