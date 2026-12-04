@@ -1,4 +1,4 @@
-// Package accesstoken issues and verifies the short-lived JWTs that the other Baseforge
+// Package accesstoken issues and verifies the short-lived JWTs that the other Baseveo
 // services trust to identify the caller.
 package accesstoken
 
@@ -33,7 +33,7 @@ type Token struct {
 	ExpiresAt time.Time
 }
 
-// Claims are the JWT claims Baseforge services read. Subject holds the user ID.
+// Claims are the JWT claims Baseveo services read. Subject holds the user ID.
 type Claims struct {
 	Email     string `json:"email"`
 	Role      string `json:"role"`
@@ -41,7 +41,7 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
-// Issuer signs and verifies access tokens with a secret shared by every Baseforge service.
+// Issuer signs and verifies access tokens with a secret shared by every Baseveo service.
 type Issuer struct {
 	secret   []byte
 	issuer   string

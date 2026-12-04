@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/marcforlacroix/baseforge-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/account"
 )
 
 type apiClient struct {

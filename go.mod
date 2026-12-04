@@ -1,4 +1,4 @@
-module github.com/marcforlacroix/baseforge-auth
+module github.com/baseveo/baseveo-auth
 
 go 1.26.0
 

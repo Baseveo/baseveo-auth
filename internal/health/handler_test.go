@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/marcforlacroix/baseforge-auth/internal/health"
+	"github.com/baseveo/baseveo-auth/internal/health"
 )
 
 func TestHandlerReportsServiceAsHealthy(t *testing.T) {

@@ -1,4 +1,4 @@
-// Command auth runs the Baseforge auth service.
+// Command auth runs the Baseveo auth service.
 package main
 
 import (
@@ -15,12 +15,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/marcforlacroix/baseforge-auth/internal/accesstoken"
-	"github.com/marcforlacroix/baseforge-auth/internal/account"
-	"github.com/marcforlacroix/baseforge-auth/internal/config"
-	"github.com/marcforlacroix/baseforge-auth/internal/health"
-	"github.com/marcforlacroix/baseforge-auth/internal/password"
-	"github.com/marcforlacroix/baseforge-auth/internal/postgres"
+	"github.com/baseveo/baseveo-auth/internal/accesstoken"
+	"github.com/baseveo/baseveo-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/config"
+	"github.com/baseveo/baseveo-auth/internal/health"
+	"github.com/baseveo/baseveo-auth/internal/password"
+	"github.com/baseveo/baseveo-auth/internal/postgres"
 )
 
 const (

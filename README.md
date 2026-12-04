@@ -1,8 +1,8 @@
-# baseforge-auth
+# baseveo-auth
 
-Authentification de Baseforge : inscription et connexion par email et mot de passe, sessions, émission et rafraîchissement des JWT.
+Authentification de Baseveo : inscription et connexion par email et mot de passe, sessions, émission et rafraîchissement des JWT.
 
-Fait partie de Baseforge, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseforge-docs/architecture.md`. Choix de sécurité : `baseforge-docs/decisions/0002-jetons-et-mots-de-passe.md`.
+Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`. Choix de sécurité : `baseveo-docs/decisions/0002-jetons-et-mots-de-passe.md`.
 
 ## API
 
@@ -25,7 +25,7 @@ Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expire
 | --- | --- | --- |
 | `DATABASE_URL` | obligatoire | Postgres ; le service crée et migre le schéma `auth` au démarrage |
 | `JWT_SECRET` | obligatoire, 32 octets minimum | Clé HS256 partagée avec les services qui vérifient les jetons |
-| `JWT_ISSUER` | `baseforge-auth` | Claim `iss` |
+| `JWT_ISSUER` | `baseveo-auth` | Claim `iss` |
 | `ACCESS_TOKEN_LIFETIME` | `15m` | Durée de vie des access tokens |
 | `REFRESH_TOKEN_LIFETIME` | `720h` | Durée de vie des refresh tokens |
 | `PORT` | `8001` | Port d'écoute |
@@ -47,9 +47,9 @@ Lance golangci-lint, les tests unitaires (avec le détecteur de race) puis la co
 Tests d'intégration, sur un Postgres jetable (ils suppriment le schéma `auth`) :
 
 ```bash
-docker run -d --rm --name baseforge-auth-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55460:5432 postgres:18
-BASEFORGE_AUTH_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:55460/postgres?sslmode=disable' make test-integration
-docker stop baseforge-auth-test-db
+docker run -d --rm --name baseveo-auth-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55460:5432 postgres:18
+BASEVEO_AUTH_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:55460/postgres?sslmode=disable' make test-integration
+docker stop baseveo-auth-test-db
 ```
 
 ## Pas encore fait

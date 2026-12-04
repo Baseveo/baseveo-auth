@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/marcforlacroix/baseforge-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/account"
 )
 
 const uniqueViolation = "23505"

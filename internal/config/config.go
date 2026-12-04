@@ -52,7 +52,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		Port:                 valueOr(lookup, "PORT", "8001"),
 		DatabaseURL:          databaseURL,
 		JWTSecret:            []byte(secret),
-		JWTIssuer:            valueOr(lookup, "JWT_ISSUER", "baseforge-auth"),
+		JWTIssuer:            valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
 		AccessTokenLifetime:  accessTokenLifetime,
 		RefreshTokenLifetime: refreshTokenLifetime,
 	}, nil

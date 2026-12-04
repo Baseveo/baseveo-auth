@@ -9,7 +9,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/marcforlacroix/baseforge-auth/internal/accesstoken"
+	"github.com/baseveo/baseveo-auth/internal/accesstoken"
 )
 
 const refreshTokenBytes = 32

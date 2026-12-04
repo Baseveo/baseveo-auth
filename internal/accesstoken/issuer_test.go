@@ -8,12 +8,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/marcforlacroix/baseforge-auth/internal/accesstoken"
+	"github.com/baseveo/baseveo-auth/internal/accesstoken"
 )
 
 const (
 	secret   = "test-secret-of-at-least-thirty-two-bytes"
-	issuer   = "baseforge-auth-test"
+	issuer   = "baseveo-auth-test"
 	lifetime = 15 * time.Minute
 )
 

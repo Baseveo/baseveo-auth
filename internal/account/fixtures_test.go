@@ -11,14 +11,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/marcforlacroix/baseforge-auth/internal/accesstoken"
-	"github.com/marcforlacroix/baseforge-auth/internal/account"
-	"github.com/marcforlacroix/baseforge-auth/internal/password"
+	"github.com/baseveo/baseveo-auth/internal/accesstoken"
+	"github.com/baseveo/baseveo-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/password"
 )
 
 const (
 	testSecret               = "test-secret-of-at-least-thirty-two-bytes"
-	testIssuer               = "baseforge-auth-test"
+	testIssuer               = "baseveo-auth-test"
 	testAccessTokenLifetime  = 15 * time.Minute
 	testRefreshTokenLifetime = 24 * time.Hour
 )

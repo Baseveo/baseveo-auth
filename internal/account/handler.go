@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/marcforlacroix/baseforge-auth/internal/accesstoken"
+	"github.com/baseveo/baseveo-auth/internal/accesstoken"
 )
 
 const maximumRequestBodyBytes = 1 << 20

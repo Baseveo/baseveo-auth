@@ -13,14 +13,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/marcforlacroix/baseforge-auth/internal/accesstoken"
-	"github.com/marcforlacroix/baseforge-auth/internal/account"
-	"github.com/marcforlacroix/baseforge-auth/internal/password"
-	"github.com/marcforlacroix/baseforge-auth/internal/postgres"
+	"github.com/baseveo/baseveo-auth/internal/accesstoken"
+	"github.com/baseveo/baseveo-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/password"
+	"github.com/baseveo/baseveo-auth/internal/postgres"
 )
 
 // These tests need a disposable database: they drop and recreate the auth schema.
-const databaseURLVariable = "BASEFORGE_AUTH_TEST_DATABASE_URL"
+const databaseURLVariable = "BASEVEO_AUTH_TEST_DATABASE_URL"
 
 var now = time.Date(2026, time.December, 4, 10, 0, 0, 0, time.UTC)
 

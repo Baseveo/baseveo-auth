@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/marcforlacroix/baseforge-auth/internal/password"
+	"github.com/baseveo/baseveo-auth/internal/password"
 )
 
 // cheapParameters keep the tests fast; the format and checks are the same as in production.

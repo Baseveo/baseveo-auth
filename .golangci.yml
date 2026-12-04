@@ -18,7 +18,7 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/marcforlacroix
+        - github.com/baseveo
 
 run:
   build-tags:

@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/marcforlacroix/baseforge-auth/internal/config"
+	"github.com/baseveo/baseveo-auth/internal/config"
 )
 
 const validSecret = "a-secret-that-is-at-least-32-bytes-long"
@@ -20,16 +20,16 @@ func environment(values map[string]string) func(string) (string, bool) {
 }
 
 func TestLoadAppliesDefaults(t *testing.T) {
-	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseforge", "JWT_SECRET": validSecret})
+	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SECRET": validSecret})
 
 	settings, err := config.Load(lookup)
 
 	require.NoError(t, err)
 	assert.Equal(t, config.Config{
 		Port:                 "8001",
-		DatabaseURL:          "postgres://localhost/baseforge",
+		DatabaseURL:          "postgres://localhost/baseveo",
 		JWTSecret:            []byte(validSecret),
-		JWTIssuer:            "baseforge-auth",
+		JWTIssuer:            "baseveo-auth",
 		AccessTokenLifetime:  15 * time.Minute,
 		RefreshTokenLifetime: 30 * 24 * time.Hour,
 	}, settings)
@@ -37,7 +37,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 
 func TestLoadReadsOverrides(t *testing.T) {
 	lookup := environment(map[string]string{
-		"DATABASE_URL":           "postgres://localhost/baseforge",
+		"DATABASE_URL":           "postgres://localhost/baseveo",
 		"JWT_SECRET":             validSecret,
 		"PORT":                   "9001",
 		"JWT_ISSUER":             "custom",
