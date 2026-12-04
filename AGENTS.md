@@ -22,4 +22,5 @@ Service Go d'authentification de Baseveo : inscription, connexion par mot de pas
 - Imports groupés stdlib, externes, puis `github.com/baseveo`.
 - Tests unitaires table-driven avec testify, Arrange-Act-Assert ; horloge et aléa injectés (`Dependencies.Now`, `Dependencies.Random`). Le faux store de `internal/account/fixtures_test.go` doit garder la même sémantique que le store Postgres.
 - Une nouvelle migration est un nouveau fichier `NNNN_nom.sql` ; ne jamais modifier une migration déjà livrée.
+- Le lanceur de migrations vient de `github.com/baseveo/baseveo-go/migrate`, vendorisé dans `vendor/` : après un nouveau tag de baseveo-go, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
 - Les mêmes erreurs pour email inconnu et mot de passe faux : ne pas révéler quels comptes existent à la connexion.
