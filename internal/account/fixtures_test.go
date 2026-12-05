@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"math/rand/v2"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -124,6 +126,48 @@ func (store *memoryStore) FindUserByID(_ context.Context, id string) (account.Us
 		return account.User{}, account.ErrUserNotFound
 	}
 	return user.User, nil
+}
+
+func (store *memoryStore) ListUsers(_ context.Context, query account.UserQuery) (account.UsersPage, error) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	var matched []account.User
+	for _, user := range store.users {
+		if strings.Contains(user.Email, query.EmailContains) {
+			matched = append(matched, user.User)
+		}
+	}
+	slices.SortFunc(matched, func(first, second account.User) int {
+		if order := second.CreatedAt.Compare(first.CreatedAt); order != 0 {
+			return order
+		}
+		return strings.Compare(first.ID, second.ID)
+	})
+	page := account.UsersPage{Users: []account.User{}, Total: len(matched)}
+	if query.Offset < len(matched) {
+		page.Users = append(page.Users, matched[query.Offset:min(query.Offset+query.Limit, len(matched))]...)
+	}
+	return page, nil
+}
+
+func (store *memoryStore) DeleteUser(_ context.Context, id string) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	if _, found := store.users[id]; !found {
+		return account.ErrUserNotFound
+	}
+	delete(store.users, id)
+	for sessionID, session := range store.sessions {
+		if session.userID == id {
+			delete(store.sessions, sessionID)
+			for hash, token := range store.refreshTokens {
+				if token.sessionID == sessionID {
+					delete(store.refreshTokens, hash)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (store *memoryStore) StartSession(_ context.Context, userID string, _ time.Time) (string, error) {

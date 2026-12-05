@@ -13,7 +13,7 @@ Service Go d'authentification de Baseveo : inscription, connexion par mot de pas
 
 ## Structure
 
-- `internal/account` : cas d'usage (`service.go`), règles email et mot de passe (`rules.go`), API HTTP (`handler.go`), interface `Store`
+- `internal/account` : cas d'usage (`service.go`), règles email et mot de passe (`rules.go`), API HTTP (`handler.go`, et `admin.go` pour `/admin/users`, réservé à `service_role`), interface `Store`
 - `internal/password` : hachage Argon2id au format PHC
 - `internal/accesstoken` : émission et vérification des JWT HS256
 - `internal/postgres` : implémentation de `account.Store`, migrations SQL embarquées dans `migrations/`, appliquées au démarrage

@@ -172,3 +172,76 @@ func TestFullAccountFlowAgainstPostgres(t *testing.T) {
 	require.ErrorIs(t, reuseErr, account.ErrInvalidRefreshToken)
 	require.ErrorIs(t, afterReuseErr, account.ErrInvalidRefreshToken)
 }
+
+func TestListUsersPagesNewestFirstWithTheTotal(t *testing.T) {
+	store := newStore(t)
+	for index, email := range []string{"first@example.com", "second@example.com", "third@example.com"} {
+		_, err := store.CreateUser(t.Context(), account.NewUser{Email: email, PasswordHash: "hash", CreatedAt: now.Add(time.Duration(index) * time.Minute)})
+		require.NoError(t, err)
+	}
+
+	page, err := store.ListUsers(t.Context(), account.UserQuery{Limit: 2, Offset: 0})
+
+	require.NoError(t, err)
+	require.Len(t, page.Users, 2)
+	assert.Equal(t, "third@example.com", page.Users[0].Email)
+	assert.Equal(t, "second@example.com", page.Users[1].Email)
+	assert.Equal(t, 3, page.Total)
+}
+
+func TestListUsersFiltersWithoutWildcards(t *testing.T) {
+	store := newStore(t)
+	for _, email := range []string{"a_b@example.com", "axb@example.com"} {
+		_, err := store.CreateUser(t.Context(), account.NewUser{Email: email, PasswordHash: "hash", CreatedAt: now})
+		require.NoError(t, err)
+	}
+
+	page, err := store.ListUsers(t.Context(), account.UserQuery{EmailContains: "a_b", Limit: 10})
+
+	require.NoError(t, err)
+	require.Len(t, page.Users, 1)
+	assert.Equal(t, "a_b@example.com", page.Users[0].Email)
+	assert.Equal(t, 1, page.Total)
+}
+
+func TestListUsersPastTheLastPageStillCounts(t *testing.T) {
+	store := newStore(t)
+	createUserWithSession(t, store)
+
+	page, err := store.ListUsers(t.Context(), account.UserQuery{Limit: 10, Offset: 10})
+
+	require.NoError(t, err)
+	assert.Empty(t, page.Users)
+	assert.Equal(t, 1, page.Total)
+}
+
+func TestDeleteUserRemovesTheirRefreshTokens(t *testing.T) {
+	store := newStore(t)
+	user, sessionID := createUserWithSession(t, store)
+	hash := saveRefreshToken(t, store, sessionID, "refresh")
+
+	err := store.DeleteUser(t.Context(), user.ID)
+
+	require.NoError(t, err)
+	_, err = store.UseRefreshToken(t.Context(), hash, now)
+	require.ErrorIs(t, err, account.ErrRefreshTokenNotFound)
+}
+
+func TestDeleteUserReportsUnknownAndMalformedIDs(t *testing.T) {
+	tests := []struct {
+		name string
+		id   string
+	}{
+		{name: "unknown", id: "00000000-0000-0000-0000-000000000000"},
+		{name: "not a UUID", id: "not-a-uuid"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store := newStore(t)
+
+			err := store.DeleteUser(t.Context(), test.id)
+
+			require.ErrorIs(t, err, account.ErrUserNotFound)
+		})
+	}
+}

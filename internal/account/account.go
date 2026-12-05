@@ -1,5 +1,5 @@
 // Package account implements sign-up, password sign-in, refresh-token rotation and sign-out,
-// and exposes them over HTTP.
+// plus user administration for service_role callers, and exposes them over HTTP.
 package account
 
 import (
@@ -53,6 +53,20 @@ type NewRefreshToken struct {
 	ExpiresAt time.Time
 }
 
+// UserQuery selects a page of users, newest first.
+type UserQuery struct {
+	// EmailContains keeps the users whose email holds this lowercase text; empty keeps all.
+	EmailContains string
+	Limit         int
+	Offset        int
+}
+
+// UsersPage is one page of users with the number of users the query matches in all.
+type UsersPage struct {
+	Users []User
+	Total int
+}
+
 // UsedRefreshToken describes a refresh token that was just marked as used.
 type UsedRefreshToken struct {
 	SessionID      string
@@ -69,6 +83,11 @@ type Store interface {
 	FindUserByEmail(ctx context.Context, email string) (StoredUser, error)
 	// FindUserByID returns ErrUserNotFound when no user has this ID.
 	FindUserByID(ctx context.Context, id string) (User, error)
+	// ListUsers returns the users the query selects, newest first, then by ID.
+	ListUsers(ctx context.Context, query UserQuery) (UsersPage, error)
+	// DeleteUser removes the user with their sessions and refresh tokens. It returns
+	// ErrUserNotFound when no user has this ID, including when the ID is not a valid one.
+	DeleteUser(ctx context.Context, id string) error
 	// StartSession opens a session for the user and returns its ID.
 	StartSession(ctx context.Context, userID string, createdAt time.Time) (string, error)
 	SaveRefreshToken(ctx context.Context, token NewRefreshToken) error

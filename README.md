@@ -1,6 +1,6 @@
 # baseveo-auth
 
-Authentification de Baseveo : inscription et connexion par email et mot de passe, sessions, émission et rafraîchissement des JWT.
+Authentification de Baseveo : inscription et connexion par email et mot de passe, sessions, émission et rafraîchissement des JWT, administration des utilisateurs.
 
 Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`. Choix de sécurité : `baseveo-docs/decisions/0002-jetons-et-mots-de-passe.md`.
 
@@ -15,9 +15,14 @@ Les routes n'ont pas de préfixe : le gateway publie le service sous `/auth/v1` 
 | `POST /token?grant_type=refresh_token` | `{"refresh_token"}` | 200 et une nouvelle session |
 | `GET /user` | en-tête `Authorization: Bearer <access_token>` | 200 et l'utilisateur |
 | `POST /logout` | en-tête `Authorization: Bearer <access_token>` | 204 |
+| `GET /admin/users?page=1&per_page=50&email=` | clé `service_role` | 200 et `{"users", "total"}` |
+| `POST /admin/users` | clé `service_role`, `{"email", "password"}` | 201 et l'utilisateur, sans session |
+| `DELETE /admin/users/{id}` | clé `service_role` | 204 |
 | `GET /healthz` | | 200 |
 
-Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expires_at", "refresh_token", "user"}`. Les erreurs valent `{"error", "message"}`, avec pour `error` : `invalid_request`, `invalid_email`, `weak_password`, `email_taken`, `unsupported_grant_type`, `invalid_grant`, `invalid_token` ou `internal_error`.
+Les routes `/admin` servent au Studio et au code serveur. Elles n'acceptent que le rôle `service_role`, lu dans l'en-tête `X-Baseveo-Role` posé par le gateway : 401 `missing_identity` sans cet en-tête, 403 `forbidden` pour `anon` ou un utilisateur connecté. La liste va du plus récent au plus ancien ; `email` filtre sur une partie de l'adresse, sans tenir compte de la casse ; `per_page` vaut au plus 1000. Créer un utilisateur applique les mêmes règles que l'inscription. Supprimer un utilisateur supprime ses sessions : ses refresh tokens ne marchent plus, mais ses access tokens restent valides jusqu'à leur expiration.
+
+Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expires_at", "refresh_token", "user"}`. Les erreurs valent `{"error", "message"}`, avec pour `error` : `invalid_request`, `invalid_email`, `weak_password`, `email_taken`, `unsupported_grant_type`, `invalid_grant`, `invalid_token`, `missing_identity`, `forbidden`, `user_not_found` ou `internal_error`.
 
 ## Configuration
 

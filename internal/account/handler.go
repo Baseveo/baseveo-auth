@@ -35,6 +35,7 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("POST /token", handler.token)
 	router.HandleFunc("GET /user", handler.currentUser)
 	router.HandleFunc("POST /logout", handler.signOut)
+	handler.registerAdmin(router)
 }
 
 type credentialsRequest struct {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
@@ -65,17 +66,26 @@ func NewService(dependencies Dependencies) (*Service, error) {
 
 // SignUp registers a user and signs them in.
 func (service *Service) SignUp(ctx context.Context, email, password string) (SignedIn, error) {
-	normalizedEmail, err := normalizeEmail(email)
+	user, err := service.CreateUser(ctx, email, password)
 	if err != nil {
 		return SignedIn{}, err
 	}
+	return service.openSession(ctx, user)
+}
+
+// CreateUser registers a user without signing them in, for administrators.
+func (service *Service) CreateUser(ctx context.Context, email, password string) (User, error) {
+	normalizedEmail, err := normalizeEmail(email)
+	if err != nil {
+		return User{}, err
+	}
 	if err := checkPasswordStrength(password); err != nil {
-		return SignedIn{}, err
+		return User{}, err
 	}
 
 	passwordHash, err := service.dependencies.PasswordHasher.Hash(password)
 	if err != nil {
-		return SignedIn{}, fmt.Errorf("hash password: %w", err)
+		return User{}, fmt.Errorf("hash password: %w", err)
 	}
 
 	user, err := service.dependencies.Store.CreateUser(ctx, NewUser{
@@ -84,9 +94,28 @@ func (service *Service) SignUp(ctx context.Context, email, password string) (Sig
 		CreatedAt:    service.dependencies.Now(),
 	})
 	if err != nil {
-		return SignedIn{}, fmt.Errorf("create user: %w", err)
+		return User{}, fmt.Errorf("create user: %w", err)
 	}
-	return service.openSession(ctx, user)
+	return user, nil
+}
+
+// ListUsers returns a page of users, newest first. The email filter ignores case.
+func (service *Service) ListUsers(ctx context.Context, query UserQuery) (UsersPage, error) {
+	query.EmailContains = strings.ToLower(strings.TrimSpace(query.EmailContains))
+	page, err := service.dependencies.Store.ListUsers(ctx, query)
+	if err != nil {
+		return UsersPage{}, fmt.Errorf("list users: %w", err)
+	}
+	return page, nil
+}
+
+// DeleteUser removes a user and ends their sessions. Access tokens already issued stay valid
+// until they expire, as after a sign-out.
+func (service *Service) DeleteUser(ctx context.Context, id string) error {
+	if err := service.dependencies.Store.DeleteUser(ctx, id); err != nil {
+		return fmt.Errorf("delete user: %w", err)
+	}
+	return nil
 }
 
 // SignInWithPassword signs a user in. Unknown emails and wrong passwords both give ErrInvalidCredentials.

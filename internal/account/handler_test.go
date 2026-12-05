@@ -16,6 +16,7 @@ import (
 type apiClient struct {
 	t      *testing.T
 	router *http.ServeMux
+	clock  *testClock
 }
 
 func newAPIClient(t *testing.T) apiClient {
@@ -23,7 +24,7 @@ func newAPIClient(t *testing.T) apiClient {
 	fixture := newFixture(t)
 	router := http.NewServeMux()
 	account.NewHandler(fixture.service, fixture.accessTokens).Register(router)
-	return apiClient{t: t, router: router}
+	return apiClient{t: t, router: router, clock: fixture.clock}
 }
 
 func (client apiClient) send(method, target, body, accessToken string) *httptest.ResponseRecorder {
