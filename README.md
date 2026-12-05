@@ -57,3 +57,7 @@ docker stop baseveo-auth-test-db
 - Confirmation d'email, réinitialisation de mot de passe, magic links, OAuth.
 - Limitation de débit : prévue dans le gateway. Sans lui, la connexion par mot de passe est exposée au bruteforce.
 - `POST /signup` répond 409 quand l'email existe déjà, ce qui révèle les comptes existants. À corriger avec la confirmation d'email.
+
+## Licence
+
+Apache-2.0, voir `LICENSE`. Contributions signées avec `git commit -s` (DCO), voir `baseveo-docs/CONTRIBUTING.md`.
