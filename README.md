@@ -1,8 +1,8 @@
 # baseveo-auth
 
-Authentification de Baseveo : inscription et connexion par email et mot de passe, sessions, émission et rafraîchissement des JWT, administration des utilisateurs.
+Authentification de Baseveo : inscription et connexion par email et mot de passe, confirmation d'adresse et réinitialisation du mot de passe par email, sessions, émission et rafraîchissement des JWT, administration des utilisateurs.
 
-Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`. Choix de sécurité : `baseveo-docs/decisions/0002-jetons-et-mots-de-passe.md`.
+Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`. Choix de sécurité : `baseveo-docs/decisions/0002-jetons-et-mots-de-passe.md` et `0012-emails-confirmation-et-reinitialisation.md`.
 
 ## API
 
@@ -10,11 +10,15 @@ Les routes n'ont pas de préfixe : le gateway publie le service sous `/auth/v1` 
 
 | Méthode et route | Corps | Réponse |
 | --- | --- | --- |
-| `POST /signup` | `{"email", "password"}` | 201 et une session |
+| `POST /signup` | `{"email", "password"}` | 201 et une session ; 202 `{"confirmation_sent": true}` si la confirmation est obligatoire |
 | `POST /token?grant_type=password` | `{"email", "password"}` | 200 et une session |
 | `POST /token?grant_type=refresh_token` | `{"refresh_token"}` | 200 et une nouvelle session |
 | `GET /user` | en-tête `Authorization: Bearer <access_token>` | 200 et l'utilisateur |
+| `PUT /user` | en-tête `Authorization: Bearer <access_token>`, `{"password"}` | 200 et l'utilisateur ; ses autres sessions sont révoquées |
 | `POST /logout` | en-tête `Authorization: Bearer <access_token>` | 204 |
+| `POST /verify` | `{"type": "signup" ou "recovery", "token"}` | 200 et une session |
+| `POST /resend` | `{"email"}` | 202, qu'un email parte ou non |
+| `POST /recover` | `{"email"}` | 202, qu'un email parte ou non |
 | `GET /admin/users?page=1&per_page=50&email=` | clé `service_role` | 200 et `{"users", "total"}` |
 | `POST /admin/users` | clé `service_role`, `{"email", "password"}` | 201 et l'utilisateur, sans session |
 | `DELETE /admin/users/{id}` | clé `service_role` | 204 |
@@ -22,7 +26,19 @@ Les routes n'ont pas de préfixe : le gateway publie le service sous `/auth/v1` 
 
 Les routes `/admin` servent au Studio et au code serveur. Elles n'acceptent que le rôle `service_role`, lu dans l'en-tête `X-Baseveo-Role` posé par le gateway : 401 `missing_identity` sans cet en-tête, 403 `forbidden` pour `anon` ou un utilisateur connecté. La liste va du plus récent au plus ancien ; `email` filtre sur une partie de l'adresse, sans tenir compte de la casse ; `per_page` vaut au plus 1000. Créer un utilisateur applique les mêmes règles que l'inscription. Supprimer un utilisateur supprime ses sessions : ses refresh tokens ne marchent plus, mais ses access tokens restent valides jusqu'à leur expiration.
 
-Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expires_at", "refresh_token", "user"}`. Les erreurs valent `{"error", "message"}`, avec pour `error` : `invalid_request`, `invalid_email`, `weak_password`, `email_taken`, `unsupported_grant_type`, `invalid_grant`, `invalid_token`, `missing_identity`, `forbidden`, `user_not_found` ou `internal_error`.
+Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expires_at", "refresh_token", "user"}`, et un utilisateur `{"id", "email", "created_at", "email_confirmed_at"}` (`null` tant que l'adresse n'est pas confirmée). Les erreurs valent `{"error", "message"}`, avec pour `error` : `invalid_request`, `invalid_email`, `weak_password`, `email_taken`, `unsupported_grant_type`, `invalid_grant`, `email_not_confirmed`, `invalid_link`, `email_disabled`, `invalid_token`, `missing_identity`, `forbidden`, `user_not_found` ou `internal_error`.
+
+## Emails
+
+Quand `SMTP_HOST` est défini, l'inscription envoie un lien de confirmation et `POST /recover` un lien de réinitialisation. Sans lui, `POST /resend` et `POST /recover` répondent 503 `email_disabled`.
+
+Chaque lien ouvre `SITE_URL` avec les paramètres `type` (`signup` ou `recovery`) et `token`. La page de l'application appelle aussitôt `POST /verify` avec ces deux valeurs, retire le jeton de l'URL et garde la session reçue. Pour une réinitialisation, elle demande ensuite le nouveau mot de passe et l'envoie à `PUT /user`.
+
+Un lien ne sert qu'une fois ; il expire au bout de 24 h (confirmation) ou 1 h (réinitialisation), et en demander un nouveau invalide le précédent. Un compte reçoit au plus un email par minute et par usage. Utiliser un lien confirme l'adresse.
+
+Avec `EMAIL_CONFIRMATION_REQUIRED=true`, l'inscription ne renvoie pas de session et la connexion par mot de passe d'un compte non confirmé répond `email_not_confirmed`. L'inscription répond alors 202 même pour une adresse déjà prise, pour ne pas révéler les comptes. Les comptes créés par `POST /admin/users` sont confirmés d'office.
+
+Les emails partent en arrière-plan, après la réponse : un échec d'envoi apparaît dans les logs du service, pas dans la réponse.
 
 ## Configuration
 
@@ -33,6 +49,12 @@ Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expire
 | `JWT_ISSUER` | `baseveo-auth` | Claim `iss` |
 | `ACCESS_TOKEN_LIFETIME` | `15m` | Durée de vie des access tokens |
 | `REFRESH_TOKEN_LIFETIME` | `720h` | Durée de vie des refresh tokens |
+| `SMTP_HOST` | vide : emails désactivés | Serveur SMTP |
+| `SMTP_PORT` | `587` | `465` pour TLS dès la connexion ; sinon STARTTLS dès que le serveur le propose |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | vides | Identifiants SMTP, envoyés seulement sur une connexion chiffrée (ou vers localhost) |
+| `SMTP_SENDER` | obligatoire avec `SMTP_HOST` | Expéditeur, par exemple `Baseveo <no-reply@example.com>` |
+| `SITE_URL` | obligatoire avec `SMTP_HOST` | Page de l'application ouverte par les liens, en http ou https |
+| `EMAIL_CONFIRMATION_REQUIRED` | `false` | `true` refuse la connexion tant que l'adresse n'est pas confirmée ; demande `SMTP_HOST` |
 | `PORT` | `8001` | Port d'écoute |
 
 ## Lancer
@@ -59,9 +81,10 @@ docker stop baseveo-auth-test-db
 
 ## Pas encore fait
 
-- Confirmation d'email, réinitialisation de mot de passe, magic links, OAuth.
+- Magic links, codes à usage unique, OAuth, MFA.
+- Changement d'adresse email, modèles d'email personnalisables, nettoyage des jetons expirés.
 - Limitation de débit : prévue dans le gateway. Sans lui, la connexion par mot de passe est exposée au bruteforce.
-- `POST /signup` répond 409 quand l'email existe déjà, ce qui révèle les comptes existants. À corriger avec la confirmation d'email.
+- Sans confirmation obligatoire, `POST /signup` répond encore 409 quand l'email existe déjà, ce qui révèle les comptes existants.
 
 ## Licence
 

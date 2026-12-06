@@ -18,7 +18,7 @@ const (
 func TestSignUpOpensASessionForTheNewUser(t *testing.T) {
 	fixture := newFixture(t)
 
-	signedIn, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword)
+	signedIn, err := fixture.signUp(t, aliceEmail, alicePassword)
 
 	require.NoError(t, err)
 	assert.Equal(t, aliceEmail, signedIn.User.Email)
@@ -31,7 +31,7 @@ func TestSignUpOpensASessionForTheNewUser(t *testing.T) {
 func TestSignUpStoresEmailInLowercase(t *testing.T) {
 	fixture := newFixture(t)
 
-	signedIn, err := fixture.service.SignUp(t.Context(), "  Alice@Example.COM ", alicePassword)
+	signedIn, err := fixture.signUp(t, "  Alice@Example.COM ", alicePassword)
 
 	require.NoError(t, err)
 	assert.Equal(t, aliceEmail, signedIn.User.Email)
@@ -39,10 +39,10 @@ func TestSignUpStoresEmailInLowercase(t *testing.T) {
 
 func TestSignUpRejectsAnAlreadyRegisteredEmail(t *testing.T) {
 	fixture := newFixture(t)
-	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword)
+	_, err := fixture.signUp(t, aliceEmail, alicePassword)
 	require.NoError(t, err)
 
-	_, err = fixture.service.SignUp(t.Context(), "ALICE@example.com", "another long password")
+	_, err = fixture.signUp(t, "ALICE@example.com", "another long password")
 
 	require.ErrorIs(t, err, account.ErrEmailTaken)
 }
@@ -62,7 +62,7 @@ func TestSignUpRejectsInvalidEmails(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newFixture(t)
 
-			_, err := fixture.service.SignUp(t.Context(), test.email, alicePassword)
+			_, err := fixture.signUp(t, test.email, alicePassword)
 
 			require.ErrorIs(t, err, account.ErrInvalidEmail)
 		})
@@ -82,7 +82,7 @@ func TestSignUpRejectsWeakPasswords(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newFixture(t)
 
-			_, err := fixture.service.SignUp(t.Context(), aliceEmail, test.password)
+			_, err := fixture.signUp(t, aliceEmail, test.password)
 
 			require.ErrorIs(t, err, account.ErrWeakPassword)
 		})
@@ -91,7 +91,7 @@ func TestSignUpRejectsWeakPasswords(t *testing.T) {
 
 func TestSignInWithTheRightPasswordOpensANewSession(t *testing.T) {
 	fixture := newFixture(t)
-	signedUp, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword)
+	signedUp, err := fixture.signUp(t, aliceEmail, alicePassword)
 	require.NoError(t, err)
 
 	signedIn, err := fixture.service.SignInWithPassword(t.Context(), "Alice@Example.com", alicePassword)
@@ -115,7 +115,7 @@ func TestSignInGivesTheSameErrorForWrongPasswordAndUnknownEmail(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newFixture(t)
-			_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword)
+			_, err := fixture.signUp(t, aliceEmail, alicePassword)
 			require.NoError(t, err)
 
 			_, err = fixture.service.SignInWithPassword(t.Context(), test.email, test.password)
@@ -127,7 +127,7 @@ func TestSignInGivesTheSameErrorForWrongPasswordAndUnknownEmail(t *testing.T) {
 
 func TestRefreshIssuesNewTokensInTheSameSession(t *testing.T) {
 	fixture := newFixture(t)
-	signedUp, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword)
+	signedUp, err := fixture.signUp(t, aliceEmail, alicePassword)
 	require.NoError(t, err)
 	firstClaims, err := fixture.accessTokens.Verify(signedUp.AccessToken)
 	require.NoError(t, err)
@@ -143,7 +143,7 @@ func TestRefreshIssuesNewTokensInTheSameSession(t *testing.T) {
 
 func TestReusingARefreshTokenRevokesTheWholeSession(t *testing.T) {
 	fixture := newFixture(t)
-	signedUp, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword)
+	signedUp, err := fixture.signUp(t, aliceEmail, alicePassword)
 	require.NoError(t, err)
 	refreshed, err := fixture.service.Refresh(t.Context(), signedUp.RefreshToken)
 	require.NoError(t, err)
@@ -157,7 +157,7 @@ func TestReusingARefreshTokenRevokesTheWholeSession(t *testing.T) {
 
 func TestRefreshRejectsAnExpiredRefreshToken(t *testing.T) {
 	fixture := newFixture(t)
-	signedUp, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword)
+	signedUp, err := fixture.signUp(t, aliceEmail, alicePassword)
 	require.NoError(t, err)
 	fixture.clock.Advance(testRefreshTokenLifetime)
 
@@ -176,7 +176,7 @@ func TestRefreshRejectsAnUnknownRefreshToken(t *testing.T) {
 
 func TestSignOutEndsTheSession(t *testing.T) {
 	fixture := newFixture(t)
-	signedUp, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword)
+	signedUp, err := fixture.signUp(t, aliceEmail, alicePassword)
 	require.NoError(t, err)
 	claims, err := fixture.accessTokens.Verify(signedUp.AccessToken)
 	require.NoError(t, err)

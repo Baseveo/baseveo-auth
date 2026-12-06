@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,6 +18,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/account"
 	"github.com/baseveo/baseveo-auth/internal/password"
 	"github.com/baseveo/baseveo-auth/internal/postgres"
+	"github.com/baseveo/baseveo-go/migrate"
 )
 
 // These tests need a disposable database: they drop and recreate the auth schema.
@@ -168,7 +170,8 @@ func TestFullAccountFlowAgainstPostgres(t *testing.T) {
 	require.NoError(t, signUpErr)
 	require.NoError(t, signInErr)
 	require.NoError(t, refreshErr)
-	assert.Equal(t, signedUp.User.ID, refreshed.User.ID)
+	require.NotNil(t, signedUp.Session)
+	assert.Equal(t, signedUp.Session.User.ID, refreshed.User.ID)
 	require.ErrorIs(t, reuseErr, account.ErrInvalidRefreshToken)
 	require.ErrorIs(t, afterReuseErr, account.ErrInvalidRefreshToken)
 }
@@ -244,4 +247,156 @@ func TestDeleteUserReportsUnknownAndMalformedIDs(t *testing.T) {
 			require.ErrorIs(t, err, account.ErrUserNotFound)
 		})
 	}
+}
+
+func saveOneTimeToken(t *testing.T, store *postgres.Store, userID string, purpose account.Purpose, token string, createdAt time.Time) []byte {
+	t.Helper()
+	sum := sha256.Sum256([]byte(token))
+	err := store.SaveOneTimeToken(t.Context(), account.NewOneTimeToken{
+		Hash: sum[:], UserID: userID, Purpose: purpose, CreatedAt: createdAt, ExpiresAt: createdAt.Add(time.Hour),
+	}, createdAt.Add(-time.Minute))
+	require.NoError(t, err)
+	return sum[:]
+}
+
+func TestNewUsersStartUnconfirmedUnlessToldOtherwise(t *testing.T) {
+	store := newStore(t)
+	unconfirmed, err := store.CreateUser(t.Context(), account.NewUser{Email: "alice@example.com", PasswordHash: "hash", CreatedAt: now})
+	require.NoError(t, err)
+	confirmed, err := store.CreateUser(t.Context(), account.NewUser{Email: "bob@example.com", PasswordHash: "hash", CreatedAt: now, EmailConfirmedAt: now})
+	require.NoError(t, err)
+
+	foundUnconfirmed, unconfirmedErr := store.FindUserByID(t.Context(), unconfirmed.ID)
+	foundConfirmed, confirmedErr := store.FindUserByEmail(t.Context(), "bob@example.com")
+
+	require.NoError(t, unconfirmedErr)
+	require.NoError(t, confirmedErr)
+	assert.True(t, foundUnconfirmed.EmailConfirmedAt.IsZero())
+	assert.True(t, now.Equal(foundConfirmed.EmailConfirmedAt))
+	assert.Equal(t, confirmed.ID, foundConfirmed.ID)
+}
+
+func TestConfirmEmailKeepsTheFirstConfirmationTime(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	require.NoError(t, store.ConfirmEmail(t.Context(), user.ID, now))
+
+	require.NoError(t, store.ConfirmEmail(t.Context(), user.ID, now.Add(time.Hour)))
+
+	found, err := store.FindUserByID(t.Context(), user.ID)
+	require.NoError(t, err)
+	assert.True(t, now.Equal(found.EmailConfirmedAt))
+}
+
+func TestOneTimeTokenCanBeUsedOnlyOnce(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	hash := saveOneTimeToken(t, store, user.ID, account.PurposeEmailConfirmation, "link", now)
+
+	userID, firstErr := store.UseOneTimeToken(t.Context(), hash, account.PurposeEmailConfirmation, now)
+	_, secondErr := store.UseOneTimeToken(t.Context(), hash, account.PurposeEmailConfirmation, now)
+
+	require.NoError(t, firstErr)
+	assert.Equal(t, user.ID, userID)
+	require.ErrorIs(t, secondErr, account.ErrInvalidLink)
+}
+
+func TestOneTimeTokenRefusesTheWrongPurposeAndExpiry(t *testing.T) {
+	tests := []struct {
+		name    string
+		purpose account.Purpose
+		usedAt  time.Time
+	}{
+		{name: "other purpose", purpose: account.PurposePasswordRecovery, usedAt: now},
+		{name: "expired", purpose: account.PurposeEmailConfirmation, usedAt: now.Add(time.Hour)},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store := newStore(t)
+			user, _ := createUserWithSession(t, store)
+			hash := saveOneTimeToken(t, store, user.ID, account.PurposeEmailConfirmation, "link", now)
+
+			_, err := store.UseOneTimeToken(t.Context(), hash, test.purpose, test.usedAt)
+
+			require.ErrorIs(t, err, account.ErrInvalidLink)
+		})
+	}
+}
+
+func TestSaveOneTimeTokenThrottlesAndReplacesEarlierTokens(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	earlier := saveOneTimeToken(t, store, user.ID, account.PurposeEmailConfirmation, "earlier", now)
+	sum := sha256.Sum256([]byte("too soon"))
+
+	throttledErr := store.SaveOneTimeToken(t.Context(), account.NewOneTimeToken{
+		Hash: sum[:], UserID: user.ID, Purpose: account.PurposeEmailConfirmation, CreatedAt: now.Add(30 * time.Second), ExpiresAt: now.Add(time.Hour),
+	}, now.Add(30*time.Second-time.Minute))
+	later := saveOneTimeToken(t, store, user.ID, account.PurposeEmailConfirmation, "later", now.Add(2*time.Minute))
+
+	require.ErrorIs(t, throttledErr, account.ErrTooManyEmails)
+	_, earlierErr := store.UseOneTimeToken(t.Context(), earlier, account.PurposeEmailConfirmation, now.Add(2*time.Minute))
+	require.ErrorIs(t, earlierErr, account.ErrInvalidLink)
+	_, laterErr := store.UseOneTimeToken(t.Context(), later, account.PurposeEmailConfirmation, now.Add(2*time.Minute))
+	require.NoError(t, laterErr)
+}
+
+func TestUpdatePasswordAndRevokeOtherSessions(t *testing.T) {
+	store := newStore(t)
+	user, keptSessionID := createUserWithSession(t, store)
+	otherSessionID, err := store.StartSession(t.Context(), user.ID, now)
+	require.NoError(t, err)
+	keptHash := saveRefreshToken(t, store, keptSessionID, "kept")
+	otherHash := saveRefreshToken(t, store, otherSessionID, "other")
+
+	require.NoError(t, store.UpdatePassword(t.Context(), user.ID, "new hash", now))
+	require.NoError(t, store.RevokeOtherSessions(t.Context(), user.ID, keptSessionID, now))
+
+	found, err := store.FindUserByEmail(t.Context(), "alice@example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "new hash", found.PasswordHash)
+	kept, err := store.UseRefreshToken(t.Context(), keptHash, now)
+	require.NoError(t, err)
+	assert.False(t, kept.SessionRevoked)
+	other, err := store.UseRefreshToken(t.Context(), otherHash, now)
+	require.NoError(t, err)
+	assert.True(t, other.SessionRevoked)
+}
+
+func TestMigrationConfirmsAccountsCreatedBeforeIt(t *testing.T) {
+	databaseURL := os.Getenv(databaseURLVariable)
+	if databaseURL == "" {
+		t.Skipf("%s is not set", databaseURLVariable)
+	}
+	pool, err := pgxpool.New(t.Context(), databaseURL)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	_, err = pool.Exec(t.Context(), "DROP SCHEMA IF EXISTS auth CASCADE")
+	require.NoError(t, err)
+	store := newStoreAtFirstMigration(t, pool)
+
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+
+	found, err := store.FindUserByEmail(t.Context(), "alice@example.com")
+	require.NoError(t, err)
+	assert.True(t, now.Equal(found.EmailConfirmedAt))
+}
+
+// newStoreAtFirstMigration applies only the first migration, as a database deployed before
+// email confirmation would be, and adds a user to it.
+func newStoreAtFirstMigration(t *testing.T, pool *pgxpool.Pool) *postgres.Store {
+	t.Helper()
+	firstMigration, err := os.ReadFile("migrations/0001_accounts.sql")
+	require.NoError(t, err)
+	err = migrate.Run(t.Context(), pool, migrate.Plan{
+		Schema: "auth",
+		Files:  fstest.MapFS{"0001_accounts.sql": {Data: firstMigration}},
+	})
+	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), `
+		INSERT INTO auth.users (email, password_hash, created_at, updated_at)
+		VALUES ('alice@example.com', 'hash', $1, $1)`, now)
+	require.NoError(t, err)
+	return postgres.NewStore(pool)
 }

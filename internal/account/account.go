@@ -16,6 +16,22 @@ var (
 	ErrInvalidCredentials  = errors.New("invalid email or password")
 	ErrInvalidRefreshToken = errors.New("invalid or expired refresh token")
 	ErrUserNotFound        = errors.New("user not found")
+	ErrEmailDisabled       = errors.New("email sending is not configured")
+	ErrEmailNotConfirmed   = errors.New("email address not confirmed")
+	ErrInvalidLink         = errors.New("invalid, used or expired link")
+)
+
+// ErrTooManyEmails is what a Store returns when a link of the same purpose was sent to the
+// user too recently.
+var ErrTooManyEmails = errors.New("a link was sent to this user too recently")
+
+// Purpose says what a one-time token sent by email is for.
+type Purpose string
+
+// The purposes of one-time tokens, as stored in auth.one_time_tokens.purpose.
+const (
+	PurposeEmailConfirmation Purpose = "email_confirmation"
+	PurposePasswordRecovery  Purpose = "password_recovery"
 )
 
 // Errors a Store returns when using a refresh token.
@@ -30,6 +46,8 @@ type User struct {
 	ID        string
 	Email     string
 	CreatedAt time.Time
+	// EmailConfirmedAt is the zero time while the user has not confirmed their address.
+	EmailConfirmedAt time.Time
 }
 
 // StoredUser is a user together with the hash needed to check their password.
@@ -43,6 +61,17 @@ type NewUser struct {
 	Email        string
 	PasswordHash string
 	CreatedAt    time.Time
+	// EmailConfirmedAt is the zero time for a user who still has to confirm their address.
+	EmailConfirmedAt time.Time
+}
+
+// NewOneTimeToken is what the store keeps for a link sent by email: its hash, never the token itself.
+type NewOneTimeToken struct {
+	Hash      []byte
+	UserID    string
+	Purpose   Purpose
+	CreatedAt time.Time
+	ExpiresAt time.Time
 }
 
 // NewRefreshToken is what the store keeps for a refresh token: its hash, never the token itself.
@@ -97,4 +126,18 @@ type Store interface {
 	UseRefreshToken(ctx context.Context, hash []byte, usedAt time.Time) (UsedRefreshToken, error)
 	// RevokeSession ends the session; revoking an already revoked session is not an error.
 	RevokeSession(ctx context.Context, sessionID string, revokedAt time.Time) error
+	// RevokeOtherSessions ends every session of the user except keptSessionID.
+	RevokeOtherSessions(ctx context.Context, userID, keptSessionID string, revokedAt time.Time) error
+	// UpdatePassword replaces the user's password hash, or returns ErrUserNotFound.
+	UpdatePassword(ctx context.Context, userID, passwordHash string, updatedAt time.Time) error
+	// ConfirmEmail records that the user proved access to their address. Confirming an already
+	// confirmed address keeps its first confirmation time.
+	ConfirmEmail(ctx context.Context, userID string, confirmedAt time.Time) error
+	// SaveOneTimeToken stores the token and makes the user's earlier unused tokens of the same
+	// purpose unusable. It saves nothing and returns ErrTooManyEmails when a token of that purpose
+	// was created for the user after throttleSince.
+	SaveOneTimeToken(ctx context.Context, token NewOneTimeToken, throttleSince time.Time) error
+	// UseOneTimeToken atomically marks an unused, unexpired token of this purpose as used and
+	// returns its user's ID. Any other token gives ErrInvalidLink.
+	UseOneTimeToken(ctx context.Context, hash []byte, purpose Purpose, usedAt time.Time) (string, error)
 }

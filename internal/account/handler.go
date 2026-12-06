@@ -1,6 +1,7 @@
 package account
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -34,7 +35,11 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("POST /signup", handler.signUp)
 	router.HandleFunc("POST /token", handler.token)
 	router.HandleFunc("GET /user", handler.currentUser)
+	router.HandleFunc("PUT /user", handler.updateUser)
 	router.HandleFunc("POST /logout", handler.signOut)
+	router.HandleFunc("POST /verify", handler.verify)
+	router.HandleFunc("POST /resend", handler.resend)
+	router.HandleFunc("POST /recover", handler.recover)
 	handler.registerAdmin(router)
 }
 
@@ -47,10 +52,28 @@ type refreshRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+type verifyRequest struct {
+	Type  string `json:"type"`
+	Token string `json:"token"`
+}
+
+type emailRequest struct {
+	Email string `json:"email"`
+}
+
+type updateUserRequest struct {
+	Password string `json:"password"`
+}
+
 type userResponse struct {
-	ID        string    `json:"id"`
-	Email     string    `json:"email"`
-	CreatedAt time.Time `json:"created_at"`
+	ID               string     `json:"id"`
+	Email            string     `json:"email"`
+	CreatedAt        time.Time  `json:"created_at"`
+	EmailConfirmedAt *time.Time `json:"email_confirmed_at"`
+}
+
+type confirmationSentResponse struct {
+	ConfirmationSent bool `json:"confirmation_sent"`
 }
 
 type sessionResponse struct {
@@ -73,7 +96,7 @@ func (handler *Handler) signUp(writer http.ResponseWriter, request *http.Request
 		return
 	}
 
-	signedIn, err := handler.service.SignUp(request.Context(), body.Email, body.Password)
+	result, err := handler.service.SignUp(request.Context(), body.Email, body.Password)
 	switch {
 	case errors.Is(err, ErrInvalidEmail):
 		writeError(writer, http.StatusUnprocessableEntity, "invalid_email", ErrInvalidEmail.Error())
@@ -83,8 +106,10 @@ func (handler *Handler) signUp(writer http.ResponseWriter, request *http.Request
 		writeError(writer, http.StatusConflict, "email_taken", ErrEmailTaken.Error())
 	case err != nil:
 		writeInternalError(writer, request, err)
+	case result.Session == nil:
+		writeJSON(writer, http.StatusAccepted, confirmationSentResponse{ConfirmationSent: true})
 	default:
-		writeJSON(writer, http.StatusCreated, newSessionResponse(signedIn))
+		writeJSON(writer, http.StatusCreated, newSessionResponse(*result.Session))
 	}
 }
 
@@ -116,6 +141,8 @@ func (handler *Handler) token(writer http.ResponseWriter, request *http.Request)
 	switch {
 	case errors.Is(err, ErrInvalidCredentials), errors.Is(err, ErrInvalidRefreshToken):
 		writeError(writer, http.StatusBadRequest, "invalid_grant", err.Error())
+	case errors.Is(err, ErrEmailNotConfirmed):
+		writeError(writer, http.StatusBadRequest, "email_not_confirmed", ErrEmailNotConfirmed.Error())
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:
@@ -138,6 +165,81 @@ func (handler *Handler) currentUser(writer http.ResponseWriter, request *http.Re
 		writeInternalError(writer, request, err)
 	default:
 		writeJSON(writer, http.StatusOK, newUserResponse(user))
+	}
+}
+
+func (handler *Handler) updateUser(writer http.ResponseWriter, request *http.Request) {
+	claims, authenticated := handler.authenticate(writer, request)
+	if !authenticated {
+		return
+	}
+	var body updateUserRequest
+	if !decodeBody(writer, request, &body) {
+		return
+	}
+
+	user, err := handler.service.ChangePassword(request.Context(), claims.Subject, claims.SessionID, body.Password)
+	switch {
+	case errors.Is(err, ErrWeakPassword):
+		writeError(writer, http.StatusUnprocessableEntity, "weak_password", err.Error())
+	case errors.Is(err, ErrUserNotFound):
+		writeUnauthorized(writer)
+	case err != nil:
+		writeInternalError(writer, request, err)
+	default:
+		writeJSON(writer, http.StatusOK, newUserResponse(user))
+	}
+}
+
+// verify exchanges the token of an email link for a session.
+func (handler *Handler) verify(writer http.ResponseWriter, request *http.Request) {
+	var body verifyRequest
+	if !decodeBody(writer, request, &body) {
+		return
+	}
+	purpose, known := PurposeForLinkType(body.Type)
+	if !known {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "type must be signup or recovery")
+		return
+	}
+
+	signedIn, err := handler.service.Verify(request.Context(), purpose, body.Token)
+	switch {
+	case errors.Is(err, ErrInvalidLink):
+		writeError(writer, http.StatusBadRequest, "invalid_link", ErrInvalidLink.Error())
+	case err != nil:
+		writeInternalError(writer, request, err)
+	default:
+		writeJSON(writer, http.StatusOK, newSessionResponse(signedIn))
+	}
+}
+
+func (handler *Handler) resend(writer http.ResponseWriter, request *http.Request) {
+	handler.sendEmail(writer, request, handler.service.ResendConfirmation)
+}
+
+func (handler *Handler) recover(writer http.ResponseWriter, request *http.Request) {
+	handler.sendEmail(writer, request, handler.service.RequestPasswordRecovery)
+}
+
+// sendEmail answers 202 whether or not an email went out, so the response reveals no account.
+func (handler *Handler) sendEmail(writer http.ResponseWriter, request *http.Request, send func(ctx context.Context, email string) error) {
+	var body emailRequest
+	if !decodeBody(writer, request, &body) {
+		return
+	}
+
+	err := send(request.Context(), body.Email)
+	switch {
+	case errors.Is(err, ErrEmailDisabled):
+		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())
+	case errors.Is(err, ErrInvalidEmail):
+		writeError(writer, http.StatusUnprocessableEntity, "invalid_email", ErrInvalidEmail.Error())
+	case err != nil:
+		writeInternalError(writer, request, err)
+	default:
+		writer.Header().Set("Cache-Control", "no-store")
+		writer.WriteHeader(http.StatusAccepted)
 	}
 }
 
@@ -191,7 +293,12 @@ func newSessionResponse(signedIn SignedIn) sessionResponse {
 }
 
 func newUserResponse(user User) userResponse {
-	return userResponse{ID: user.ID, Email: user.Email, CreatedAt: user.CreatedAt.UTC()}
+	response := userResponse{ID: user.ID, Email: user.Email, CreatedAt: user.CreatedAt.UTC()}
+	if !user.EmailConfirmedAt.IsZero() {
+		confirmedAt := user.EmailConfirmedAt.UTC()
+		response.EmailConfirmedAt = &confirmedAt
+	}
+	return response
 }
 
 func writeUnauthorized(writer http.ResponseWriter) {

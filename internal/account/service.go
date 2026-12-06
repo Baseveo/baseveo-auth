@@ -7,13 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
+	"github.com/baseveo/baseveo-auth/internal/mail"
 )
 
-const refreshTokenBytes = 32
+// tokenBytes is the size of refresh and link tokens: 256 bits cannot be guessed.
+const tokenBytes = 32
 
 // PasswordHasher hashes passwords and checks them against stored hashes.
 type PasswordHasher interface {
@@ -26,6 +29,11 @@ type AccessTokenIssuer interface {
 	Issue(subject accesstoken.Subject) (accesstoken.Token, error)
 }
 
+// Mailer sends emails. Production uses a mail.Background, so Send returns before delivery.
+type Mailer interface {
+	Send(ctx context.Context, message mail.Message) error
+}
+
 // Dependencies are the collaborators of a Service.
 type Dependencies struct {
 	Store                Store
@@ -34,8 +42,15 @@ type Dependencies struct {
 	RefreshTokenLifetime time.Duration
 	// Now is time.Now in production.
 	Now func() time.Time
-	// Random is crypto/rand.Reader in production; refresh tokens are drawn from it.
+	// Random is crypto/rand.Reader in production; refresh tokens and link tokens are drawn from it.
 	Random io.Reader
+	// Mailer is nil when SMTP is not configured: the features that send email are then off.
+	Mailer Mailer
+	// SiteURL is the application page that email links open; required with a Mailer.
+	SiteURL *url.URL
+	// EmailConfirmationRequired keeps users without a confirmed address from signing in.
+	// It needs a Mailer.
+	EmailConfirmationRequired bool
 }
 
 // SignedIn is the result of a successful authentication.
@@ -64,17 +79,50 @@ func NewService(dependencies Dependencies) (*Service, error) {
 	return &Service{dependencies: dependencies, decoyPasswordHash: decoyPasswordHash}, nil
 }
 
-// SignUp registers a user and signs them in.
-func (service *Service) SignUp(ctx context.Context, email, password string) (SignedIn, error) {
-	user, err := service.CreateUser(ctx, email, password)
-	if err != nil {
-		return SignedIn{}, err
-	}
-	return service.openSession(ctx, user)
+// SignUpResult is the outcome of a sign-up.
+type SignUpResult struct {
+	// Session is nil when the user must confirm their address before signing in.
+	Session *SignedIn
 }
 
-// CreateUser registers a user without signing them in, for administrators.
+// SignUp registers a user. It sends a confirmation link when email is configured, and signs
+// the user in unless confirmation is required.
+//
+// When confirmation is required, an already registered address gives the same result as a new
+// one, so that sign-up does not reveal which accounts exist. The owner of an unconfirmed account
+// gets a fresh link; the owner of a confirmed one gets nothing.
+func (service *Service) SignUp(ctx context.Context, email, password string) (SignUpResult, error) {
+	user, err := service.registerUser(ctx, email, password, time.Time{})
+	if errors.Is(err, ErrEmailTaken) && service.dependencies.EmailConfirmationRequired {
+		return SignUpResult{}, service.resendToExistingUser(ctx, email)
+	}
+	if err != nil {
+		return SignUpResult{}, err
+	}
+
+	if service.dependencies.Mailer != nil {
+		if err := service.sendLink(ctx, user, PurposeEmailConfirmation); err != nil {
+			return SignUpResult{}, err
+		}
+	}
+	if service.dependencies.EmailConfirmationRequired {
+		return SignUpResult{}, nil
+	}
+
+	signedIn, err := service.openSession(ctx, user)
+	if err != nil {
+		return SignUpResult{}, err
+	}
+	return SignUpResult{Session: &signedIn}, nil
+}
+
+// CreateUser registers a user without signing them in, for administrators. The address counts
+// as confirmed: the administrator vouches for it, and no email is sent.
 func (service *Service) CreateUser(ctx context.Context, email, password string) (User, error) {
+	return service.registerUser(ctx, email, password, service.dependencies.Now())
+}
+
+func (service *Service) registerUser(ctx context.Context, email, password string, emailConfirmedAt time.Time) (User, error) {
 	normalizedEmail, err := normalizeEmail(email)
 	if err != nil {
 		return User{}, err
@@ -89,9 +137,10 @@ func (service *Service) CreateUser(ctx context.Context, email, password string) 
 	}
 
 	user, err := service.dependencies.Store.CreateUser(ctx, NewUser{
-		Email:        normalizedEmail,
-		PasswordHash: passwordHash,
-		CreatedAt:    service.dependencies.Now(),
+		Email:            normalizedEmail,
+		PasswordHash:     passwordHash,
+		CreatedAt:        service.dependencies.Now(),
+		EmailConfirmedAt: emailConfirmedAt,
 	})
 	if err != nil {
 		return User{}, fmt.Errorf("create user: %w", err)
@@ -143,6 +192,10 @@ func (service *Service) SignInWithPassword(ctx context.Context, email, password 
 	if !matches {
 		return SignedIn{}, ErrInvalidCredentials
 	}
+	// Checked only after the password, so that this answer reveals nothing to someone who does not know it.
+	if service.dependencies.EmailConfirmationRequired && storedUser.EmailConfirmedAt.IsZero() {
+		return SignedIn{}, ErrEmailNotConfirmed
+	}
 	return service.openSession(ctx, storedUser.User)
 }
 
@@ -151,7 +204,7 @@ func (service *Service) SignInWithPassword(ctx context.Context, email, password 
 func (service *Service) Refresh(ctx context.Context, refreshToken string) (SignedIn, error) {
 	now := service.dependencies.Now()
 
-	used, err := service.dependencies.Store.UseRefreshToken(ctx, hashRefreshToken(refreshToken), now)
+	used, err := service.dependencies.Store.UseRefreshToken(ctx, hashToken(refreshToken), now)
 	switch {
 	case errors.Is(err, ErrRefreshTokenReused):
 		if revokeErr := service.dependencies.Store.RevokeSession(ctx, used.SessionID, now); revokeErr != nil {
@@ -203,14 +256,13 @@ func (service *Service) openSession(ctx context.Context, user User) (SignedIn, e
 }
 
 func (service *Service) issueTokens(ctx context.Context, user User, sessionID string, now time.Time) (SignedIn, error) {
-	randomBytes := make([]byte, refreshTokenBytes)
-	if _, err := io.ReadFull(service.dependencies.Random, randomBytes); err != nil {
+	refreshToken, err := service.randomToken()
+	if err != nil {
 		return SignedIn{}, fmt.Errorf("generate refresh token: %w", err)
 	}
-	refreshToken := base64.RawURLEncoding.EncodeToString(randomBytes)
 
-	err := service.dependencies.Store.SaveRefreshToken(ctx, NewRefreshToken{
-		Hash:      hashRefreshToken(refreshToken),
+	err = service.dependencies.Store.SaveRefreshToken(ctx, NewRefreshToken{
+		Hash:      hashToken(refreshToken),
 		SessionID: sessionID,
 		CreatedAt: now,
 		ExpiresAt: now.Add(service.dependencies.RefreshTokenLifetime),
@@ -237,9 +289,18 @@ func (service *Service) issueTokens(ctx context.Context, user User, sessionID st
 	}, nil
 }
 
-// hashRefreshToken uses SHA-256 rather than a slow hash: refresh tokens carry 256 random bits,
+// randomToken draws 256 random bits, encoded for use in JSON and URLs.
+func (service *Service) randomToken() (string, error) {
+	randomBytes := make([]byte, tokenBytes)
+	if _, err := io.ReadFull(service.dependencies.Random, randomBytes); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(randomBytes), nil
+}
+
+// hashToken uses SHA-256 rather than a slow hash: refresh and link tokens carry 256 random bits,
 // so they cannot be guessed, and the hash only protects them if the database leaks.
-func hashRefreshToken(refreshToken string) []byte {
-	sum := sha256.Sum256([]byte(refreshToken))
+func hashToken(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
 	return sum[:]
 }

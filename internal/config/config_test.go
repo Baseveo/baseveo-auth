@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"maps"
 	"testing"
 	"time"
 
@@ -64,6 +65,12 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "short secret", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": "short"}, expectedProblem: "JWT_SECRET must be at least 32 bytes"},
 		{name: "unparsable lifetime", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "ACCESS_TOKEN_LIFETIME": "soon"}, expectedProblem: "ACCESS_TOKEN_LIFETIME"},
 		{name: "negative lifetime", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "REFRESH_TOKEN_LIFETIME": "-1h"}, expectedProblem: "REFRESH_TOKEN_LIFETIME must be positive"},
+		{name: "confirmation required without SMTP", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "EMAIL_CONFIRMATION_REQUIRED": "true"}, expectedProblem: "EMAIL_CONFIRMATION_REQUIRED needs SMTP_HOST"},
+		{name: "unparsable confirmation flag", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "EMAIL_CONFIRMATION_REQUIRED": "maybe"}, expectedProblem: "EMAIL_CONFIRMATION_REQUIRED must be true or false"},
+		{name: "SMTP without sender", values: withEmail(map[string]string{"SMTP_SENDER": ""}), expectedProblem: "SMTP_SENDER must be an email address"},
+		{name: "SMTP without site URL", values: withEmail(map[string]string{"SITE_URL": ""}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
+		{name: "relative site URL", values: withEmail(map[string]string{"SITE_URL": "/auth/callback"}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
+		{name: "invalid SMTP port", values: withEmail(map[string]string{"SMTP_PORT": "smtp"}), expectedProblem: "SMTP_PORT must be a port number"},
 	}
 
 	for _, test := range tests {
@@ -73,4 +80,46 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 			require.ErrorContains(t, err, test.expectedProblem)
 		})
 	}
+}
+
+// withEmail returns a valid configuration with SMTP set, changed by overrides.
+func withEmail(overrides map[string]string) map[string]string {
+	values := map[string]string{
+		"DATABASE_URL": "postgres://localhost/baseveo",
+		"JWT_SECRET":   validSecret,
+		"SMTP_HOST":    "smtp.example.com",
+		"SMTP_SENDER":  "Baseveo <no-reply@example.com>",
+		"SITE_URL":     "https://app.example.com/auth/callback",
+	}
+	maps.Copy(values, overrides)
+	return values
+}
+
+func TestLoadLeavesEmailOffWithoutSMTPHost(t *testing.T) {
+	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SECRET": validSecret})
+
+	settings, err := config.Load(lookup)
+
+	require.NoError(t, err)
+	assert.Nil(t, settings.Email)
+}
+
+func TestLoadReadsTheEmailSettings(t *testing.T) {
+	lookup := environment(withEmail(map[string]string{
+		"SMTP_USERNAME":               "apikey",
+		"SMTP_PASSWORD":               "smtp-password",
+		"EMAIL_CONFIRMATION_REQUIRED": "true",
+	}))
+
+	settings, err := config.Load(lookup)
+
+	require.NoError(t, err)
+	require.NotNil(t, settings.Email)
+	assert.Equal(t, "smtp.example.com", settings.Email.SMTP.Host)
+	assert.Equal(t, "587", settings.Email.SMTP.Port)
+	assert.Equal(t, "apikey", settings.Email.SMTP.Username)
+	assert.Equal(t, "smtp-password", settings.Email.SMTP.Password)
+	assert.Equal(t, "no-reply@example.com", settings.Email.SMTP.Sender.Address)
+	assert.Equal(t, "https://app.example.com/auth/callback", settings.Email.SiteURL.String())
+	assert.True(t, settings.Email.ConfirmationRequired)
 }

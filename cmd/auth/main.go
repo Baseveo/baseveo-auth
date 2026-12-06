@@ -19,6 +19,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/account"
 	"github.com/baseveo/baseveo-auth/internal/config"
 	"github.com/baseveo/baseveo-auth/internal/health"
+	"github.com/baseveo/baseveo-auth/internal/mail"
 	"github.com/baseveo/baseveo-auth/internal/password"
 	"github.com/baseveo/baseveo-auth/internal/postgres"
 )
@@ -26,6 +27,8 @@ import (
 const (
 	readHeaderTimeout = 5 * time.Second
 	shutdownTimeout   = 10 * time.Second
+	// emailTimeout bounds the delivery of one email, connection to the SMTP server included.
+	emailTimeout = 30 * time.Second
 )
 
 func main() {
@@ -57,14 +60,25 @@ func run() error {
 	}
 
 	accessTokens := accesstoken.NewIssuer(settings.JWTSecret, settings.JWTIssuer, settings.AccessTokenLifetime, time.Now)
-	service, err := account.NewService(account.Dependencies{
+	dependencies := account.Dependencies{
 		Store:                postgres.NewStore(pool),
 		PasswordHasher:       password.NewHasher(password.RecommendedParameters, rand.Reader),
 		AccessTokens:         accessTokens,
 		RefreshTokenLifetime: settings.RefreshTokenLifetime,
 		Now:                  time.Now,
 		Random:               rand.Reader,
-	})
+	}
+	if settings.Email != nil {
+		emails := mail.NewBackground(mail.NewSMTPSender(settings.Email.SMTP, time.Now, rand.Reader), emailTimeout)
+		// Emails already accepted still go out when the service stops.
+		defer emails.Wait()
+		dependencies.Mailer = emails
+		dependencies.SiteURL = settings.Email.SiteURL
+		dependencies.EmailConfirmationRequired = settings.Email.ConfirmationRequired
+	} else {
+		slog.Warn("SMTP_HOST is not set: email confirmation and password recovery are off")
+	}
+	service, err := account.NewService(dependencies)
 	if err != nil {
 		return fmt.Errorf("create account service: %w", err)
 	}

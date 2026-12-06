@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"math/rand/v2"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
 	"github.com/baseveo/baseveo-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/mail"
 	"github.com/baseveo/baseveo-auth/internal/password"
 )
 
@@ -37,28 +39,99 @@ func (clock *testClock) Now() time.Time { return clock.current }
 
 func (clock *testClock) Advance(duration time.Duration) { clock.current = clock.current.Add(duration) }
 
+// testSiteURL is the application page email links open in the tests.
+const testSiteURL = "https://app.example.com/auth/callback?lang=fr"
+
+// recordingMailer keeps the emails the service sends instead of delivering them.
+type recordingMailer struct {
+	mutex sync.Mutex
+	sent  []mail.Message
+}
+
+func (mailer *recordingMailer) Send(_ context.Context, message mail.Message) error {
+	mailer.mutex.Lock()
+	defer mailer.mutex.Unlock()
+	mailer.sent = append(mailer.sent, message)
+	return nil
+}
+
+func (mailer *recordingMailer) messages() []mail.Message {
+	mailer.mutex.Lock()
+	defer mailer.mutex.Unlock()
+	return slices.Clone(mailer.sent)
+}
+
+// emailMode says which email features a fixture turns on.
+type emailMode int
+
+const (
+	emailOff emailMode = iota
+	emailOn
+	emailConfirmationRequired
+)
+
 type fixture struct {
 	service      *account.Service
 	accessTokens *accesstoken.Issuer
 	clock        *testClock
+	mailer       *recordingMailer
+	store        *memoryStore
 }
 
 func newFixture(t *testing.T) fixture {
+	t.Helper()
+	return newFixtureWithEmail(t, emailOff)
+}
+
+func newFixtureWithEmail(t *testing.T, mode emailMode) fixture {
 	t.Helper()
 	clock := &testClock{current: time.Date(2026, time.December, 4, 10, 0, 0, 0, time.UTC)}
 	random := rand.NewChaCha8([32]byte{1})
 	accessTokens := accesstoken.NewIssuer([]byte(testSecret), testIssuer, testAccessTokenLifetime, clock.Now)
 
-	service, err := account.NewService(account.Dependencies{
-		Store:                newMemoryStore(),
+	store := newMemoryStore()
+	mailer := &recordingMailer{}
+	dependencies := account.Dependencies{
+		Store:                store,
 		PasswordHasher:       password.NewHasher(cheapHashing, random),
 		AccessTokens:         accessTokens,
 		RefreshTokenLifetime: testRefreshTokenLifetime,
 		Now:                  clock.Now,
 		Random:               random,
-	})
+	}
+	if mode != emailOff {
+		siteURL, err := url.Parse(testSiteURL)
+		require.NoError(t, err)
+		dependencies.Mailer = mailer
+		dependencies.SiteURL = siteURL
+		dependencies.EmailConfirmationRequired = mode == emailConfirmationRequired
+	}
+
+	service, err := account.NewService(dependencies)
 	require.NoError(t, err)
-	return fixture{service: service, accessTokens: accessTokens, clock: clock}
+	return fixture{service: service, accessTokens: accessTokens, clock: clock, mailer: mailer, store: store}
+}
+
+// signUp signs up a user when confirmation is not required, so a session always comes back.
+func (fixture fixture) signUp(t *testing.T, email, password string) (account.SignedIn, error) {
+	t.Helper()
+	result, err := fixture.service.SignUp(t.Context(), email, password)
+	if err != nil {
+		return account.SignedIn{}, err
+	}
+	require.NotNil(t, result.Session)
+	return *result.Session, nil
+}
+
+// linkToken returns the type and token of the link in an email the service sent.
+func linkToken(t *testing.T, message mail.Message) (string, string) {
+	t.Helper()
+	start := strings.Index(message.Body, "https://")
+	require.GreaterOrEqual(t, start, 0, message.Body)
+	end := start + strings.IndexAny(message.Body[start:], " \n")
+	link, err := url.Parse(message.Body[start:end])
+	require.NoError(t, err)
+	return link.Query().Get("type"), link.Query().Get("token")
 }
 
 // memoryStore is an in-memory account.Store with the same semantics as the Postgres one.
@@ -68,6 +141,15 @@ type memoryStore struct {
 	users         map[string]account.StoredUser
 	sessions      map[string]*memorySession
 	refreshTokens map[string]*memoryRefreshToken
+	oneTimeTokens map[string]*memoryOneTimeToken
+}
+
+type memoryOneTimeToken struct {
+	userID    string
+	purpose   account.Purpose
+	createdAt time.Time
+	expiresAt time.Time
+	used      bool
 }
 
 type memorySession struct {
@@ -86,7 +168,15 @@ func newMemoryStore() *memoryStore {
 		users:         map[string]account.StoredUser{},
 		sessions:      map[string]*memorySession{},
 		refreshTokens: map[string]*memoryRefreshToken{},
+		oneTimeTokens: map[string]*memoryOneTimeToken{},
 	}
+}
+
+// sessionRevoked tells the tests whether a session was ended.
+func (store *memoryStore) sessionRevoked(sessionID string) bool {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	return store.sessions[sessionID].revoked
 }
 
 func (store *memoryStore) newID() string {
@@ -102,7 +192,7 @@ func (store *memoryStore) CreateUser(_ context.Context, newUser account.NewUser)
 			return account.User{}, account.ErrEmailTaken
 		}
 	}
-	user := account.User{ID: store.newID(), Email: newUser.Email, CreatedAt: newUser.CreatedAt}
+	user := account.User{ID: store.newID(), Email: newUser.Email, CreatedAt: newUser.CreatedAt, EmailConfirmedAt: newUser.EmailConfirmedAt}
 	store.users[user.ID] = account.StoredUser{User: user, PasswordHash: newUser.PasswordHash}
 	return user, nil
 }
@@ -215,4 +305,74 @@ func (store *memoryStore) RevokeSession(_ context.Context, sessionID string, _ t
 		session.revoked = true
 	}
 	return nil
+}
+
+func (store *memoryStore) RevokeOtherSessions(_ context.Context, userID, keptSessionID string, _ time.Time) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	for sessionID, session := range store.sessions {
+		if session.userID == userID && sessionID != keptSessionID {
+			session.revoked = true
+		}
+	}
+	return nil
+}
+
+func (store *memoryStore) UpdatePassword(_ context.Context, userID, passwordHash string, _ time.Time) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	user, found := store.users[userID]
+	if !found {
+		return account.ErrUserNotFound
+	}
+	user.PasswordHash = passwordHash
+	store.users[userID] = user
+	return nil
+}
+
+func (store *memoryStore) ConfirmEmail(_ context.Context, userID string, confirmedAt time.Time) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	user, found := store.users[userID]
+	if found && user.EmailConfirmedAt.IsZero() {
+		user.EmailConfirmedAt = confirmedAt
+		store.users[userID] = user
+	}
+	return nil
+}
+
+func (store *memoryStore) SaveOneTimeToken(_ context.Context, token account.NewOneTimeToken, throttleSince time.Time) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	if _, found := store.users[token.UserID]; !found {
+		return account.ErrUserNotFound
+	}
+	for _, existing := range store.oneTimeTokens {
+		if existing.userID == token.UserID && existing.purpose == token.Purpose && existing.createdAt.After(throttleSince) {
+			return account.ErrTooManyEmails
+		}
+	}
+	for hash, existing := range store.oneTimeTokens {
+		if existing.userID == token.UserID && existing.purpose == token.Purpose && !existing.used {
+			delete(store.oneTimeTokens, hash)
+		}
+	}
+	store.oneTimeTokens[hex.EncodeToString(token.Hash)] = &memoryOneTimeToken{
+		userID:    token.UserID,
+		purpose:   token.Purpose,
+		createdAt: token.CreatedAt,
+		expiresAt: token.ExpiresAt,
+	}
+	return nil
+}
+
+func (store *memoryStore) UseOneTimeToken(_ context.Context, hash []byte, purpose account.Purpose, usedAt time.Time) (string, error) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	token, found := store.oneTimeTokens[hex.EncodeToString(hash)]
+	if !found || token.used || token.purpose != purpose || !usedAt.Before(token.expiresAt) {
+		return "", account.ErrInvalidLink
+	}
+	token.used = true
+	return token.userID, nil
 }
