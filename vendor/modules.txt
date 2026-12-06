@@ -1,5 +1,6 @@
-# github.com/baseveo/baseveo-go v0.1.0
+# github.com/baseveo/baseveo-go v0.3.0
 ## explicit; go 1.26.0
+github.com/baseveo/baseveo-go/gatewayauth
 github.com/baseveo/baseveo-go/migrate
 # github.com/golang-jwt/jwt/v5 v5.4.0
 ## explicit; go 1.21

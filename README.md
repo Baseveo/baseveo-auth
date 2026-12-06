@@ -50,6 +50,7 @@ Les emails partent en arrière-plan, après la réponse : un échec d'envoi appa
 | Variable | Défaut | Rôle |
 | --- | --- | --- |
 | `DATABASE_URL` | obligatoire | Postgres ; le service crée et migre le schéma `auth` au démarrage |
+| `GATEWAY_SECRET` | obligatoire | Secret propre au service, que le gateway envoie dans `X-Baseveo-Gateway-Secret` ; 32 octets au moins. Sans lui, toute route sauf `/healthz` répond 401 |
 | `JWT_SECRET` | obligatoire, 32 octets minimum | Clé HS256 partagée avec les services qui vérifient les jetons |
 | `JWT_ISSUER` | `baseveo-auth` | Claim `iss` |
 | `ACCESS_TOKEN_LIFETIME` | `15m` | Durée de vie des access tokens |
@@ -65,7 +66,7 @@ Les emails partent en arrière-plan, après la réponse : un échec d'envoi appa
 ## Lancer
 
 ```bash
-make build && DATABASE_URL=postgres://... JWT_SECRET=... ./bin/auth
+make build && DATABASE_URL=postgres://... JWT_SECRET=... GATEWAY_SECRET=... ./bin/auth
 ```
 
 ## Vérifier

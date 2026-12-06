@@ -22,6 +22,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/mail"
 	"github.com/baseveo/baseveo-auth/internal/password"
 	"github.com/baseveo/baseveo-auth/internal/postgres"
+	"github.com/baseveo/baseveo-go/gatewayauth"
 )
 
 const (
@@ -83,9 +84,17 @@ func run() error {
 		return fmt.Errorf("create account service: %w", err)
 	}
 
+	guard, err := gatewayauth.New(settings.GatewaySecret)
+	if err != nil {
+		return fmt.Errorf("create gateway guard: %w", err)
+	}
+
+	// Health checks stay outside the guard: they carry no identity and reveal nothing.
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("auth"))
-	account.NewHandler(service, accessTokens).Register(router)
+	api := http.NewServeMux()
+	account.NewHandler(service, accessTokens).Register(api)
+	router.Handle("/", guard.Wrap(api))
 
 	address := ":" + settings.Port
 	server := &http.Server{

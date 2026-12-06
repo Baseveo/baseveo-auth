@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/mail"
+	"github.com/baseveo/baseveo-go/gatewayauth"
 )
 
 // minimumSecretBytes matches the HS256 output size: a shorter secret weakens the signature.
@@ -17,9 +18,11 @@ const minimumSecretBytes = 32
 
 // Config holds the auth service settings.
 type Config struct {
-	Port                 string
-	DatabaseURL          string
-	JWTSecret            []byte
+	Port        string
+	DatabaseURL string
+	JWTSecret   []byte
+	// GatewaySecret is what the gateway sends to show that a request comes from it.
+	GatewaySecret        string
 	JWTIssuer            string
 	AccessTokenLifetime  time.Duration
 	RefreshTokenLifetime time.Duration
@@ -50,6 +53,11 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		problems = append(problems, fmt.Errorf("JWT_SECRET must be at least %d bytes", minimumSecretBytes))
 	}
 
+	gatewaySecret := valueOr(lookup, "GATEWAY_SECRET", "")
+	if len(gatewaySecret) < gatewayauth.MinimumSecretBytes {
+		problems = append(problems, fmt.Errorf("GATEWAY_SECRET must be at least %d bytes", gatewayauth.MinimumSecretBytes))
+	}
+
 	accessTokenLifetime, err := durationOr(lookup, "ACCESS_TOKEN_LIFETIME", 15*time.Minute)
 	if err != nil {
 		problems = append(problems, err)
@@ -70,6 +78,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		Port:                 valueOr(lookup, "PORT", "8001"),
 		DatabaseURL:          databaseURL,
 		JWTSecret:            []byte(secret),
+		GatewaySecret:        gatewaySecret,
 		JWTIssuer:            valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
 		AccessTokenLifetime:  accessTokenLifetime,
 		RefreshTokenLifetime: refreshTokenLifetime,

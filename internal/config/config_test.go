@@ -11,7 +11,10 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/config"
 )
 
-const validSecret = "a-secret-that-is-at-least-32-bytes-long"
+const (
+	validSecret        = "a-secret-that-is-at-least-32-bytes-long"
+	validGatewaySecret = "a-gateway-secret-of-at-least-32-bytes"
+)
 
 func environment(values map[string]string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
@@ -21,7 +24,7 @@ func environment(values map[string]string) func(string) (string, bool) {
 }
 
 func TestLoadAppliesDefaults(t *testing.T) {
-	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SECRET": validSecret})
+	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret})
 
 	settings, err := config.Load(lookup)
 
@@ -30,6 +33,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 		Port:                 "8001",
 		DatabaseURL:          "postgres://localhost/baseveo",
 		JWTSecret:            []byte(validSecret),
+		GatewaySecret:        validGatewaySecret,
 		JWTIssuer:            "baseveo-auth",
 		AccessTokenLifetime:  15 * time.Minute,
 		RefreshTokenLifetime: 30 * 24 * time.Hour,
@@ -40,6 +44,7 @@ func TestLoadReadsOverrides(t *testing.T) {
 	lookup := environment(map[string]string{
 		"DATABASE_URL":           "postgres://localhost/baseveo",
 		"JWT_SECRET":             validSecret,
+		"GATEWAY_SECRET":         validGatewaySecret,
 		"PORT":                   "9001",
 		"JWT_ISSUER":             "custom",
 		"ACCESS_TOKEN_LIFETIME":  "5m",
@@ -61,12 +66,14 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		values          map[string]string
 		expectedProblem string
 	}{
-		{name: "missing database URL", values: map[string]string{"JWT_SECRET": validSecret}, expectedProblem: "DATABASE_URL is required"},
+		{name: "missing database URL", values: map[string]string{"JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret}, expectedProblem: "DATABASE_URL is required"},
 		{name: "short secret", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": "short"}, expectedProblem: "JWT_SECRET must be at least 32 bytes"},
-		{name: "unparsable lifetime", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "ACCESS_TOKEN_LIFETIME": "soon"}, expectedProblem: "ACCESS_TOKEN_LIFETIME"},
-		{name: "negative lifetime", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "REFRESH_TOKEN_LIFETIME": "-1h"}, expectedProblem: "REFRESH_TOKEN_LIFETIME must be positive"},
-		{name: "confirmation required without SMTP", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "EMAIL_CONFIRMATION_REQUIRED": "true"}, expectedProblem: "EMAIL_CONFIRMATION_REQUIRED needs SMTP_HOST"},
-		{name: "unparsable confirmation flag", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "EMAIL_CONFIRMATION_REQUIRED": "maybe"}, expectedProblem: "EMAIL_CONFIRMATION_REQUIRED must be true or false"},
+		{name: "missing gateway secret", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret}, expectedProblem: "GATEWAY_SECRET must be at least 32 bytes"},
+		{name: "short gateway secret", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "GATEWAY_SECRET": "short"}, expectedProblem: "GATEWAY_SECRET must be at least 32 bytes"},
+		{name: "unparsable lifetime", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret, "ACCESS_TOKEN_LIFETIME": "soon"}, expectedProblem: "ACCESS_TOKEN_LIFETIME"},
+		{name: "negative lifetime", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret, "REFRESH_TOKEN_LIFETIME": "-1h"}, expectedProblem: "REFRESH_TOKEN_LIFETIME must be positive"},
+		{name: "confirmation required without SMTP", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret, "EMAIL_CONFIRMATION_REQUIRED": "true"}, expectedProblem: "EMAIL_CONFIRMATION_REQUIRED needs SMTP_HOST"},
+		{name: "unparsable confirmation flag", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret, "EMAIL_CONFIRMATION_REQUIRED": "maybe"}, expectedProblem: "EMAIL_CONFIRMATION_REQUIRED must be true or false"},
 		{name: "SMTP without sender", values: withEmail(map[string]string{"SMTP_SENDER": ""}), expectedProblem: "SMTP_SENDER must be an email address"},
 		{name: "SMTP without site URL", values: withEmail(map[string]string{"SITE_URL": ""}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
 		{name: "relative site URL", values: withEmail(map[string]string{"SITE_URL": "/auth/callback"}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
@@ -85,18 +92,19 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 // withEmail returns a valid configuration with SMTP set, changed by overrides.
 func withEmail(overrides map[string]string) map[string]string {
 	values := map[string]string{
-		"DATABASE_URL": "postgres://localhost/baseveo",
-		"JWT_SECRET":   validSecret,
-		"SMTP_HOST":    "smtp.example.com",
-		"SMTP_SENDER":  "Baseveo <no-reply@example.com>",
-		"SITE_URL":     "https://app.example.com/auth/callback",
+		"DATABASE_URL":   "postgres://localhost/baseveo",
+		"JWT_SECRET":     validSecret,
+		"GATEWAY_SECRET": validGatewaySecret,
+		"SMTP_HOST":      "smtp.example.com",
+		"SMTP_SENDER":    "Baseveo <no-reply@example.com>",
+		"SITE_URL":       "https://app.example.com/auth/callback",
 	}
 	maps.Copy(values, overrides)
 	return values
 }
 
 func TestLoadLeavesEmailOffWithoutSMTPHost(t *testing.T) {
-	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SECRET": validSecret})
+	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret})
 
 	settings, err := config.Load(lookup)
 
