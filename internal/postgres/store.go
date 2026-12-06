@@ -402,6 +402,104 @@ func (store *Store) UseOneTimeCode(ctx context.Context, userID string, purpose a
 	return account.ErrInvalidLink
 }
 
+// SaveOAuthFlow stores an OAuth sign-in waiting for the provider's redirect.
+func (store *Store) SaveOAuthFlow(ctx context.Context, flow account.OAuthFlow) error {
+	_, err := store.pool.Exec(ctx, `
+		INSERT INTO auth.oauth_flows (state_hash, provider, redirect_to, code_challenge, provider_code_verifier, created_at, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		flow.StateHash, flow.Provider, flow.RedirectTo, flow.CodeChallenge, flow.ProviderCodeVerifier, flow.CreatedAt, flow.ExpiresAt,
+	)
+	if err != nil {
+		return fmt.Errorf("insert OAuth flow: %w", err)
+	}
+	return nil
+}
+
+// TakeOAuthFlow deletes the flow in the same statement that reads it, so a state works once.
+func (store *Store) TakeOAuthFlow(ctx context.Context, stateHash []byte, now time.Time) (account.OAuthFlow, error) {
+	flow := account.OAuthFlow{StateHash: stateHash}
+	err := store.pool.QueryRow(ctx, `
+		DELETE FROM auth.oauth_flows
+		WHERE state_hash = $1 AND expires_at > $2
+		RETURNING provider, redirect_to, code_challenge, provider_code_verifier, created_at, expires_at`,
+		stateHash, now,
+	).Scan(&flow.Provider, &flow.RedirectTo, &flow.CodeChallenge, &flow.ProviderCodeVerifier, &flow.CreatedAt, &flow.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return account.OAuthFlow{}, account.ErrInvalidOAuthState
+	}
+	if err != nil {
+		return account.OAuthFlow{}, fmt.Errorf("take OAuth flow: %w", err)
+	}
+	return flow, nil
+}
+
+// SignInIdentity updates the identity's last sign-in time and returns its user's ID.
+func (store *Store) SignInIdentity(ctx context.Context, provider, providerUserID string, signedInAt time.Time) (string, error) {
+	var userID string
+	err := store.pool.QueryRow(ctx, `
+		UPDATE auth.identities
+		SET last_sign_in_at = $3
+		WHERE provider = $1 AND provider_user_id = $2
+		RETURNING user_id::text`,
+		provider, providerUserID, signedInAt,
+	).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", account.ErrUserNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("sign in identity: %w", err)
+	}
+	return userID, nil
+}
+
+// LinkIdentity inserts the identity; when a concurrent sign-in linked the same provider
+// account first, that link stays.
+func (store *Store) LinkIdentity(ctx context.Context, identity account.NewIdentity) error {
+	_, err := store.pool.Exec(ctx, `
+		INSERT INTO auth.identities (user_id, provider, provider_user_id, email, created_at, last_sign_in_at)
+		VALUES ($1::uuid, $2, $3, $4, $5, $5)
+		ON CONFLICT (provider, provider_user_id) DO NOTHING`,
+		identity.UserID, identity.Provider, identity.ProviderUserID, identity.Email, identity.SignedInAt,
+	)
+	if err != nil {
+		return fmt.Errorf("link identity: %w", err)
+	}
+	return nil
+}
+
+// SaveAuthCode stores the hash of an authorization code.
+func (store *Store) SaveAuthCode(ctx context.Context, code account.NewAuthCode) error {
+	_, err := store.pool.Exec(ctx, `
+		INSERT INTO auth.oauth_codes (code_hash, user_id, code_challenge, created_at, expires_at)
+		VALUES ($1, $2::uuid, $3, $4, $5)`,
+		code.Hash, code.UserID, code.CodeChallenge, code.CreatedAt, code.ExpiresAt,
+	)
+	if err != nil {
+		return fmt.Errorf("insert authorization code: %w", err)
+	}
+	return nil
+}
+
+// UseAuthCode marks the code as used in a single UPDATE, so that of two concurrent exchanges
+// only one can succeed.
+func (store *Store) UseAuthCode(ctx context.Context, hash []byte, usedAt time.Time) (account.UsedAuthCode, error) {
+	var used account.UsedAuthCode
+	err := store.pool.QueryRow(ctx, `
+		UPDATE auth.oauth_codes
+		SET used_at = $2
+		WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2
+		RETURNING user_id::text, code_challenge`,
+		hash, usedAt,
+	).Scan(&used.UserID, &used.CodeChallenge)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return account.UsedAuthCode{}, account.ErrInvalidAuthCode
+	}
+	if err != nil {
+		return account.UsedAuthCode{}, fmt.Errorf("mark authorization code as used: %w", err)
+	}
+	return used, nil
+}
+
 // nullableString stores the empty string as NULL.
 func nullableString(value string) *string {
 	if value == "" {

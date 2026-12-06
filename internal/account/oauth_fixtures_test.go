@@ -1,0 +1,175 @@
+package account_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"net/url"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/baseveo/baseveo-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/oauth"
+)
+
+const (
+	testPublicURL        = "https://api.example.com"
+	testCallbackURL      = "https://api.example.com/auth/v1/callback"
+	testCodeVerifier     = "the-application-code-verifier-of-at-least-43-characters"
+	localDevelopmentSite = "http://localhost:3000"
+)
+
+// testCodeChallenge is the S256 challenge of testCodeVerifier.
+var testCodeChallenge = func() string {
+	sum := sha256.Sum256([]byte(testCodeVerifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}()
+
+// fakeOAuthProvider returns a fixed profile and records what the service sent it.
+type fakeOAuthProvider struct {
+	mutex         sync.Mutex
+	profile       oauth.Profile
+	err           error
+	codeVerifiers []string
+	redirectURIs  []string
+}
+
+func (provider *fakeOAuthProvider) AuthorizationURL(state, codeChallenge, redirectURI string) string {
+	query := url.Values{"state": {state}, "code_challenge": {codeChallenge}, "redirect_uri": {redirectURI}}
+	return "https://provider.example.com/authorize?" + query.Encode()
+}
+
+func (provider *fakeOAuthProvider) Exchange(_ context.Context, _, codeVerifier, redirectURI string) (oauth.Profile, error) {
+	provider.mutex.Lock()
+	defer provider.mutex.Unlock()
+	provider.codeVerifiers = append(provider.codeVerifiers, codeVerifier)
+	provider.redirectURIs = append(provider.redirectURIs, redirectURI)
+	return provider.profile, provider.err
+}
+
+// newFixtureWithOAuth builds a fixture with a fake "github" provider that signs in Bob.
+func newFixtureWithOAuth(t *testing.T) (fixture, *fakeOAuthProvider) {
+	t.Helper()
+	provider := &fakeOAuthProvider{profile: oauth.Profile{ID: "42", Email: "Bob@Example.com", EmailVerified: true}}
+	fixture := newFixtureWith(t, emailOn, func(dependencies *account.Dependencies) {
+		publicURL, err := url.Parse(testPublicURL)
+		require.NoError(t, err)
+		localSite, err := url.Parse(localDevelopmentSite)
+		require.NoError(t, err)
+		dependencies.PublicURL = publicURL
+		dependencies.AdditionalRedirectURLs = []*url.URL{localSite}
+		dependencies.OAuthProviders = map[string]account.OAuthProvider{"github": provider}
+	})
+	return fixture, provider
+}
+
+// startOAuth starts a GitHub sign-in back to the site and returns the state the provider received.
+func startOAuth(t *testing.T, fixture fixture) string {
+	t.Helper()
+	providerURL, err := fixture.service.StartOAuth(t.Context(), account.OAuthStart{
+		Provider: "github", CodeChallenge: testCodeChallenge, CodeChallengeMethod: "S256",
+	})
+	require.NoError(t, err)
+	parsed, err := url.Parse(providerURL)
+	require.NoError(t, err)
+	return parsed.Query().Get("state")
+}
+
+// finishOAuth runs a whole GitHub sign-in and returns the authorization code given to the application.
+func finishOAuth(t *testing.T, fixture fixture) string {
+	t.Helper()
+	applicationURL, err := fixture.service.FinishOAuth(t.Context(), startOAuth(t, fixture), "provider-code", "")
+	require.NoError(t, err)
+	parsed, err := url.Parse(applicationURL)
+	require.NoError(t, err)
+	return parsed.Query().Get("code")
+}
+
+// memoryOAuth holds the OAuth state of a memoryStore, behind the store's mutex.
+type memoryOAuth struct {
+	flows      map[string]account.OAuthFlow
+	identities map[string]string
+	authCodes  map[string]*memoryAuthCode
+}
+
+type memoryAuthCode struct {
+	userID        string
+	codeChallenge string
+	expiresAt     time.Time
+	used          bool
+}
+
+func newMemoryOAuth() memoryOAuth {
+	return memoryOAuth{
+		flows:      map[string]account.OAuthFlow{},
+		identities: map[string]string{},
+		authCodes:  map[string]*memoryAuthCode{},
+	}
+}
+
+func identityKey(provider, providerUserID string) string {
+	return provider + "\x00" + providerUserID
+}
+
+func (store *memoryStore) SaveOAuthFlow(_ context.Context, flow account.OAuthFlow) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	store.oauth.flows[hex.EncodeToString(flow.StateHash)] = flow
+	return nil
+}
+
+func (store *memoryStore) TakeOAuthFlow(_ context.Context, stateHash []byte, now time.Time) (account.OAuthFlow, error) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	key := hex.EncodeToString(stateHash)
+	flow, found := store.oauth.flows[key]
+	if !found || !now.Before(flow.ExpiresAt) {
+		return account.OAuthFlow{}, account.ErrInvalidOAuthState
+	}
+	delete(store.oauth.flows, key)
+	return flow, nil
+}
+
+func (store *memoryStore) SignInIdentity(_ context.Context, provider, providerUserID string, _ time.Time) (string, error) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	userID, found := store.oauth.identities[identityKey(provider, providerUserID)]
+	if !found {
+		return "", account.ErrUserNotFound
+	}
+	return userID, nil
+}
+
+func (store *memoryStore) LinkIdentity(_ context.Context, identity account.NewIdentity) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	key := identityKey(identity.Provider, identity.ProviderUserID)
+	if _, found := store.oauth.identities[key]; !found {
+		store.oauth.identities[key] = identity.UserID
+	}
+	return nil
+}
+
+func (store *memoryStore) SaveAuthCode(_ context.Context, code account.NewAuthCode) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	store.oauth.authCodes[hex.EncodeToString(code.Hash)] = &memoryAuthCode{
+		userID: code.UserID, codeChallenge: code.CodeChallenge, expiresAt: code.ExpiresAt,
+	}
+	return nil
+}
+
+func (store *memoryStore) UseAuthCode(_ context.Context, hash []byte, usedAt time.Time) (account.UsedAuthCode, error) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	code, found := store.oauth.authCodes[hex.EncodeToString(hash)]
+	if !found || code.used || !usedAt.Before(code.expiresAt) {
+		return account.UsedAuthCode{}, account.ErrInvalidAuthCode
+	}
+	code.used = true
+	return account.UsedAuthCode{UserID: code.userID, CodeChallenge: code.codeChallenge}, nil
+}

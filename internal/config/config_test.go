@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/baseveo/baseveo-auth/internal/config"
+	"github.com/baseveo/baseveo-auth/internal/oauth"
 )
 
 const (
@@ -78,6 +79,11 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "SMTP without site URL", values: withEmail(map[string]string{"SITE_URL": ""}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
 		{name: "relative site URL", values: withEmail(map[string]string{"SITE_URL": "/auth/callback"}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
 		{name: "invalid SMTP port", values: withEmail(map[string]string{"SMTP_PORT": "smtp"}), expectedProblem: "SMTP_PORT must be a port number"},
+		{name: "OAuth client ID without secret", values: withOAuth(map[string]string{"OAUTH_GITHUB_CLIENT_SECRET": ""}), expectedProblem: "OAUTH_GITHUB_CLIENT_ID and OAUTH_GITHUB_CLIENT_SECRET must be set together"},
+		{name: "OAuth without public URL", values: withOAuth(map[string]string{"PUBLIC_URL": ""}), expectedProblem: "PUBLIC_URL must be the gateway's public http or https URL"},
+		{name: "OAuth without site URL", values: withOAuth(map[string]string{"SITE_URL": ""}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
+		{name: "relative additional redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "https://app.example.com, /mobile"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS must hold absolute http or https URLs"},
+		{name: "custom scheme redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "myapp://callback"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS must hold absolute http or https URLs"},
 	}
 
 	for _, test := range tests {
@@ -128,6 +134,43 @@ func TestLoadReadsTheEmailSettings(t *testing.T) {
 	assert.Equal(t, "apikey", settings.Email.SMTP.Username)
 	assert.Equal(t, "smtp-password", settings.Email.SMTP.Password)
 	assert.Equal(t, "no-reply@example.com", settings.Email.SMTP.Sender.Address)
-	assert.Equal(t, "https://app.example.com/auth/callback", settings.Email.SiteURL.String())
+	assert.Equal(t, "https://app.example.com/auth/callback", settings.SiteURL.String())
 	assert.True(t, settings.Email.ConfirmationRequired)
+}
+
+// withOAuth returns a valid configuration with the GitHub provider set, changed by overrides.
+func withOAuth(overrides map[string]string) map[string]string {
+	values := map[string]string{
+		"DATABASE_URL":               "postgres://localhost/baseveo",
+		"JWT_SECRET":                 validSecret,
+		"GATEWAY_SECRET":             validGatewaySecret,
+		"SITE_URL":                   "https://app.example.com",
+		"PUBLIC_URL":                 "https://api.example.com",
+		"OAUTH_GITHUB_CLIENT_ID":     "client-id",
+		"OAUTH_GITHUB_CLIENT_SECRET": "client-secret",
+	}
+	maps.Copy(values, overrides)
+	return values
+}
+
+func TestLoadLeavesOAuthOffWithoutProviders(t *testing.T) {
+	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret})
+
+	settings, err := config.Load(lookup)
+
+	require.NoError(t, err)
+	assert.Nil(t, settings.OAuth)
+}
+
+func TestLoadReadsTheOAuthSettings(t *testing.T) {
+	lookup := environment(withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "http://localhost:3000"}))
+
+	settings, err := config.Load(lookup)
+
+	require.NoError(t, err)
+	require.NotNil(t, settings.OAuth)
+	assert.Equal(t, "https://api.example.com", settings.OAuth.PublicURL.String())
+	assert.Equal(t, map[string]oauth.Credentials{"github": {ClientID: "client-id", ClientSecret: "client-secret"}}, settings.OAuth.Providers)
+	require.Len(t, settings.AdditionalRedirectURLs, 1)
+	assert.Equal(t, "http://localhost:3000", settings.AdditionalRedirectURLs[0].String())
 }

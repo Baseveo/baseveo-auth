@@ -79,33 +79,40 @@ func (service *Service) VerifyCode(ctx context.Context, purpose Purpose, email, 
 }
 
 // completeVerification confirms the address, since the link or code proves access to the
-// mailbox, and opens a session.
-//
-// An unconfirmed account may have been created by someone else with this address and a password
-// they know. Unless it is being confirmed by the link sent at its own sign-up, its password is
-// removed and its sessions are ended first, so that only the mailbox owner keeps access.
+// mailbox, and opens a session. Only the link sent at the account's own sign-up keeps what the
+// account had before (see claimAddress).
 func (service *Service) completeVerification(ctx context.Context, userID string, purpose Purpose, now time.Time) (SignedIn, error) {
-	user, err := service.dependencies.Store.FindUserByID(ctx, userID)
+	user, err := service.findUser(ctx, userID)
 	if err != nil {
-		return SignedIn{}, fmt.Errorf("find user: %w", err)
+		return SignedIn{}, err
 	}
-
-	if user.EmailConfirmedAt.IsZero() && purpose != PurposeEmailConfirmation {
-		if err := service.dependencies.Store.UpdatePassword(ctx, userID, "", now); err != nil {
-			return SignedIn{}, fmt.Errorf("remove password of unconfirmed account: %w", err)
-		}
-		if err := service.dependencies.Store.RevokeAllSessions(ctx, userID, now); err != nil {
-			return SignedIn{}, fmt.Errorf("revoke sessions of unconfirmed account: %w", err)
-		}
-	}
-
-	if err := service.dependencies.Store.ConfirmEmail(ctx, userID, now); err != nil {
-		return SignedIn{}, fmt.Errorf("confirm email: %w", err)
+	if err := service.claimAddress(ctx, user, purpose != PurposeEmailConfirmation, now); err != nil {
+		return SignedIn{}, err
 	}
 	if user.EmailConfirmedAt.IsZero() {
 		user.EmailConfirmedAt = now
 	}
 	return service.openSession(ctx, user)
+}
+
+// claimAddress records that the owner of the mailbox proved access to it.
+//
+// An unconfirmed account may have been created by someone else with this address and a password
+// they know. With lockOutEarlierAccess, its password is removed and its sessions are ended first,
+// so that only the mailbox owner keeps access.
+func (service *Service) claimAddress(ctx context.Context, user User, lockOutEarlierAccess bool, now time.Time) error {
+	if user.EmailConfirmedAt.IsZero() && lockOutEarlierAccess {
+		if err := service.dependencies.Store.UpdatePassword(ctx, user.ID, "", now); err != nil {
+			return fmt.Errorf("remove password of unconfirmed account: %w", err)
+		}
+		if err := service.dependencies.Store.RevokeAllSessions(ctx, user.ID, now); err != nil {
+			return fmt.Errorf("revoke sessions of unconfirmed account: %w", err)
+		}
+	}
+	if err := service.dependencies.Store.ConfirmEmail(ctx, user.ID, now); err != nil {
+		return fmt.Errorf("confirm email: %w", err)
+	}
+	return nil
 }
 
 // RequestMagicLink emails a sign-in link and code. With createUser, an unknown address gets a
@@ -125,7 +132,7 @@ func (service *Service) RequestMagicLink(ctx context.Context, email string, crea
 	case errors.Is(err, ErrUserNotFound) && !createUser:
 		return nil
 	case errors.Is(err, ErrUserNotFound):
-		user, err := service.createPasswordlessUser(ctx, normalizedEmail)
+		user, err := service.createPasswordlessUser(ctx, normalizedEmail, time.Time{})
 		if err != nil {
 			return err
 		}
@@ -137,12 +144,14 @@ func (service *Service) RequestMagicLink(ctx context.Context, email string, crea
 	}
 }
 
-// createPasswordlessUser registers an unconfirmed user without a password. When a concurrent
-// request registered the same address first, it returns that user.
-func (service *Service) createPasswordlessUser(ctx context.Context, normalizedEmail string) (User, error) {
+// createPasswordlessUser registers a user without a password, confirmed at emailConfirmedAt
+// (the zero time for unconfirmed). When a concurrent request registered the same address first,
+// it returns that user.
+func (service *Service) createPasswordlessUser(ctx context.Context, normalizedEmail string, emailConfirmedAt time.Time) (User, error) {
 	user, err := service.dependencies.Store.CreateUser(ctx, NewUser{
-		Email:     normalizedEmail,
-		CreatedAt: service.dependencies.Now(),
+		Email:            normalizedEmail,
+		CreatedAt:        service.dependencies.Now(),
+		EmailConfirmedAt: emailConfirmedAt,
 	})
 	if errors.Is(err, ErrEmailTaken) {
 		storedUser, findErr := service.dependencies.Store.FindUserByEmail(ctx, normalizedEmail)

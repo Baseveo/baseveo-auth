@@ -27,7 +27,11 @@ func newAPIClient(t *testing.T) apiClient {
 
 func newAPIClientWithEmail(t *testing.T, mode emailMode) apiClient {
 	t.Helper()
-	fixture := newFixtureWithEmail(t, mode)
+	return newAPIClientFromFixture(t, newFixtureWithEmail(t, mode))
+}
+
+func newAPIClientFromFixture(t *testing.T, fixture fixture) apiClient {
+	t.Helper()
 	router := http.NewServeMux()
 	account.NewHandler(fixture.service, fixture.accessTokens).Register(router)
 	return apiClient{t: t, router: router, clock: fixture.clock, fixture: fixture}

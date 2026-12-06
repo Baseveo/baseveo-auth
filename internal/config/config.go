@@ -7,9 +7,11 @@ import (
 	netmail "net/mail"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/mail"
+	"github.com/baseveo/baseveo-auth/internal/oauth"
 	"github.com/baseveo/baseveo-go/gatewayauth"
 )
 
@@ -26,17 +28,32 @@ type Config struct {
 	JWTIssuer            string
 	AccessTokenLifetime  time.Duration
 	RefreshTokenLifetime time.Duration
+	// SiteURL is the application page that email links and OAuth sign-ins lead to; nil when unset.
+	SiteURL *url.URL
+	// AdditionalRedirectURLs are other origins OAuth sign-ins may return to.
+	AdditionalRedirectURLs []*url.URL
 	// Email is nil when SMTP_HOST is not set: the features that send email are then off.
 	Email *EmailConfig
+	// OAuth is nil when no provider is configured.
+	OAuth *OAuthConfig
 }
 
 // EmailConfig holds the settings of the features that send email.
 type EmailConfig struct {
-	SMTP mail.SMTPSettings
-	// SiteURL is the application page that email links open.
-	SiteURL              *url.URL
+	SMTP                 mail.SMTPSettings
 	ConfirmationRequired bool
 }
+
+// OAuthConfig holds the settings of OAuth sign-in.
+type OAuthConfig struct {
+	// PublicURL is the gateway's public address; providers send the browser back to it.
+	PublicURL *url.URL
+	// Providers maps provider names (google, github) to Baseveo's client credentials there.
+	Providers map[string]oauth.Credentials
+}
+
+// oauthProviders are the providers that can be configured, by name.
+var oauthProviders = []string{"google", "github"}
 
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every
 // problem at once, so a misconfigured deployment is fixed in one pass.
@@ -69,21 +86,106 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 
 	email, emailProblems := loadEmail(lookup)
 	problems = append(problems, emailProblems...)
+	oauthSettings, oauthProblems := loadOAuth(lookup)
+	problems = append(problems, oauthProblems...)
+
+	siteURL, err := absoluteURL(lookup, "SITE_URL")
+	if err != nil {
+		problems = append(problems, err)
+	}
+	needsSiteURL := valueOr(lookup, "SMTP_HOST", "") != "" || oauthSettings != nil || len(oauthProblems) > 0
+	if siteURL == nil && err == nil && needsSiteURL {
+		problems = append(problems, errors.New("SITE_URL must be an absolute http or https URL when SMTP_HOST or an OAuth provider is set: links and redirects open it"))
+	}
+	additionalRedirectURLs, redirectProblems := absoluteURLs(lookup, "ADDITIONAL_REDIRECT_URLS")
+	problems = append(problems, redirectProblems...)
 
 	if len(problems) > 0 {
 		return Config{}, errors.Join(problems...)
 	}
 
 	return Config{
-		Port:                 valueOr(lookup, "PORT", "8001"),
-		DatabaseURL:          databaseURL,
-		JWTSecret:            []byte(secret),
-		GatewaySecret:        gatewaySecret,
-		JWTIssuer:            valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
-		AccessTokenLifetime:  accessTokenLifetime,
-		RefreshTokenLifetime: refreshTokenLifetime,
-		Email:                email,
+		Port:                   valueOr(lookup, "PORT", "8001"),
+		DatabaseURL:            databaseURL,
+		JWTSecret:              []byte(secret),
+		GatewaySecret:          gatewaySecret,
+		JWTIssuer:              valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
+		AccessTokenLifetime:    accessTokenLifetime,
+		RefreshTokenLifetime:   refreshTokenLifetime,
+		SiteURL:                siteURL,
+		AdditionalRedirectURLs: additionalRedirectURLs,
+		Email:                  email,
+		OAuth:                  oauthSettings,
 	}, nil
+}
+
+// loadOAuth reads OAUTH_<PROVIDER>_CLIENT_ID and _CLIENT_SECRET for each provider; a provider is
+// on when both are set.
+func loadOAuth(lookup func(string) (string, bool)) (*OAuthConfig, []error) {
+	var problems []error
+	providers := map[string]oauth.Credentials{}
+	for _, name := range oauthProviders {
+		prefix := "OAUTH_" + strings.ToUpper(name) + "_"
+		credentials := oauth.Credentials{
+			ClientID:     valueOr(lookup, prefix+"CLIENT_ID", ""),
+			ClientSecret: valueOr(lookup, prefix+"CLIENT_SECRET", ""),
+		}
+		switch {
+		case credentials.ClientID != "" && credentials.ClientSecret != "":
+			providers[name] = credentials
+		case credentials.ClientID != "" || credentials.ClientSecret != "":
+			problems = append(problems, fmt.Errorf("%sCLIENT_ID and %sCLIENT_SECRET must be set together", prefix, prefix))
+		}
+	}
+	if len(providers) == 0 {
+		return nil, problems
+	}
+
+	publicURL, err := absoluteURL(lookup, "PUBLIC_URL")
+	if err != nil {
+		problems = append(problems, err)
+	}
+	if publicURL == nil && err == nil {
+		problems = append(problems, errors.New("PUBLIC_URL must be the gateway's public http or https URL when an OAuth provider is set: providers send the browser back to it"))
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	return &OAuthConfig{PublicURL: publicURL, Providers: providers}, nil
+}
+
+// absoluteURL reads an optional absolute http or https URL; unset gives nil.
+func absoluteURL(lookup func(string) (string, bool), name string) (*url.URL, error) {
+	value := valueOr(lookup, name, "")
+	if value == "" {
+		return nil, nil
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return nil, fmt.Errorf("%s must be an absolute http or https URL", name)
+	}
+	return parsed, nil
+}
+
+// absoluteURLs reads a comma-separated list of absolute http or https URLs.
+func absoluteURLs(lookup func(string) (string, bool), name string) ([]*url.URL, []error) {
+	var (
+		parsedURLs []*url.URL
+		problems   []error
+	)
+	for value := range strings.SplitSeq(valueOr(lookup, name, ""), ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		parsed, err := url.Parse(value)
+		if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+			problems = append(problems, fmt.Errorf("%s must hold absolute http or https URLs, separated by commas", name))
+			continue
+		}
+		parsedURLs = append(parsedURLs, parsed)
+	}
+	return parsedURLs, problems
 }
 
 func loadEmail(lookup func(string) (string, bool)) (*EmailConfig, []error) {
@@ -111,11 +213,6 @@ func loadEmail(lookup func(string) (string, bool)) (*EmailConfig, []error) {
 		problems = append(problems, fmt.Errorf("SMTP_SENDER must be an email address, such as \"Baseveo <no-reply@example.com>\": %w", err))
 	}
 
-	siteURL, err := url.Parse(valueOr(lookup, "SITE_URL", ""))
-	if err != nil || (siteURL.Scheme != "https" && siteURL.Scheme != "http") || siteURL.Host == "" {
-		problems = append(problems, errors.New("SITE_URL must be an absolute http or https URL when SMTP_HOST is set: email links open it"))
-	}
-
 	if len(problems) > 0 {
 		return nil, problems
 	}
@@ -127,7 +224,6 @@ func loadEmail(lookup func(string) (string, bool)) (*EmailConfig, []error) {
 			Password: valueOr(lookup, "SMTP_PASSWORD", ""),
 			Sender:   sender,
 		},
-		SiteURL:              siteURL,
 		ConfirmationRequired: confirmationRequired,
 	}, nil
 }

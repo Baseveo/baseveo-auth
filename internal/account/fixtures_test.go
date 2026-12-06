@@ -85,6 +85,12 @@ func newFixture(t *testing.T) fixture {
 
 func newFixtureWithEmail(t *testing.T, mode emailMode) fixture {
 	t.Helper()
+	return newFixtureWith(t, mode, func(*account.Dependencies) {})
+}
+
+// newFixtureWith builds a fixture whose dependencies configure can change before the service is built.
+func newFixtureWith(t *testing.T, mode emailMode, configure func(*account.Dependencies)) fixture {
+	t.Helper()
 	clock := &testClock{current: time.Date(2026, time.December, 4, 10, 0, 0, 0, time.UTC)}
 	random := rand.NewChaCha8([32]byte{1})
 	accessTokens := accesstoken.NewIssuer([]byte(testSecret), testIssuer, testAccessTokenLifetime, clock.Now)
@@ -106,6 +112,7 @@ func newFixtureWithEmail(t *testing.T, mode emailMode) fixture {
 		dependencies.SiteURL = siteURL
 		dependencies.EmailConfirmationRequired = mode == emailConfirmationRequired
 	}
+	configure(&dependencies)
 
 	service, err := account.NewService(dependencies)
 	require.NoError(t, err)
@@ -151,6 +158,7 @@ type memoryStore struct {
 	sessions      map[string]*memorySession
 	refreshTokens map[string]*memoryRefreshToken
 	oneTimeTokens map[string]*memoryOneTimeToken
+	oauth         memoryOAuth
 }
 
 type memoryOneTimeToken struct {
@@ -180,6 +188,7 @@ func newMemoryStore() *memoryStore {
 		sessions:      map[string]*memorySession{},
 		refreshTokens: map[string]*memoryRefreshToken{},
 		oneTimeTokens: map[string]*memoryOneTimeToken{},
+		oauth:         newMemoryOAuth(),
 	}
 }
 

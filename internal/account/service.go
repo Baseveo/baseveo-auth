@@ -51,6 +51,13 @@ type Dependencies struct {
 	// EmailConfirmationRequired keeps users without a confirmed address from signing in.
 	// It needs a Mailer.
 	EmailConfirmationRequired bool
+	// OAuthProviders are the sign-in providers by name; empty turns OAuth off. They need
+	// SiteURL and PublicURL.
+	OAuthProviders map[string]OAuthProvider
+	// PublicURL is the gateway's public address, where providers send the browser back.
+	PublicURL *url.URL
+	// AdditionalRedirectURLs are origins besides SiteURL's that OAuth may redirect to.
+	AdditionalRedirectURLs []*url.URL
 }
 
 // SignedIn is the result of a successful authentication.

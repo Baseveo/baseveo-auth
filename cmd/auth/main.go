@@ -20,6 +20,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/config"
 	"github.com/baseveo/baseveo-auth/internal/health"
 	"github.com/baseveo/baseveo-auth/internal/mail"
+	"github.com/baseveo/baseveo-auth/internal/oauth"
 	"github.com/baseveo/baseveo-auth/internal/password"
 	"github.com/baseveo/baseveo-auth/internal/postgres"
 	"github.com/baseveo/baseveo-go/gatewayauth"
@@ -30,6 +31,8 @@ const (
 	shutdownTimeout   = 10 * time.Second
 	// emailTimeout bounds the delivery of one email, connection to the SMTP server included.
 	emailTimeout = 30 * time.Second
+	// oauthTimeout bounds each call to an OAuth provider, while the user's browser waits.
+	oauthTimeout = 10 * time.Second
 )
 
 func main() {
@@ -74,10 +77,15 @@ func run() error {
 		// Emails already accepted still go out when the service stops.
 		defer emails.Wait()
 		dependencies.Mailer = emails
-		dependencies.SiteURL = settings.Email.SiteURL
 		dependencies.EmailConfirmationRequired = settings.Email.ConfirmationRequired
 	} else {
-		slog.Warn("SMTP_HOST is not set: email confirmation and password recovery are off")
+		slog.Warn("SMTP_HOST is not set: email confirmation, password recovery and magic links are off")
+	}
+	dependencies.SiteURL = settings.SiteURL
+	if settings.OAuth != nil {
+		dependencies.PublicURL = settings.OAuth.PublicURL
+		dependencies.AdditionalRedirectURLs = settings.AdditionalRedirectURLs
+		dependencies.OAuthProviders = oauthProviders(settings.OAuth.Providers)
 	}
 	service, err := account.NewService(dependencies)
 	if err != nil {
@@ -122,4 +130,17 @@ func run() error {
 	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	return server.Shutdown(shutdownContext)
+}
+
+// oauthProviders builds the configured OAuth providers, which share one HTTP client.
+func oauthProviders(credentials map[string]oauth.Credentials) map[string]account.OAuthProvider {
+	client := &http.Client{Timeout: oauthTimeout}
+	providers := map[string]account.OAuthProvider{}
+	if google, found := credentials["google"]; found {
+		providers["google"] = oauth.NewGoogle(google, oauth.GoogleEndpoints, client)
+	}
+	if github, found := credentials["github"]; found {
+		providers["github"] = oauth.NewGitHub(github, oauth.GitHubEndpoints, client)
+	}
+	return providers
 }

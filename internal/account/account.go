@@ -21,6 +21,16 @@ var (
 	ErrInvalidLink         = errors.New("invalid, used or expired link")
 )
 
+// OAuth errors.
+var (
+	ErrUnknownProvider          = errors.New("unknown or unconfigured OAuth provider")
+	ErrRedirectNotAllowed       = errors.New("redirect_to is not an allowed URL")
+	ErrInvalidCodeChallenge     = errors.New("code_challenge must be an S256 PKCE challenge")
+	ErrInvalidOAuthState        = errors.New("unknown or expired OAuth state")
+	ErrInvalidAuthCode          = errors.New("invalid, used or expired authorization code")
+	ErrProviderEmailNotVerified = errors.New("the provider has not verified this account's email address")
+)
+
 // ErrTooManyEmails is what a Store returns when a link of the same purpose was sent to the
 // user too recently.
 var ErrTooManyEmails = errors.New("a link was sent to this user too recently")
@@ -85,6 +95,43 @@ type NewRefreshToken struct {
 	SessionID string
 	CreatedAt time.Time
 	ExpiresAt time.Time
+}
+
+// OAuthFlow is an OAuth sign-in waiting for the provider's redirect.
+type OAuthFlow struct {
+	StateHash  []byte
+	Provider   string
+	RedirectTo string
+	// CodeChallenge is the application's PKCE challenge.
+	CodeChallenge string
+	// ProviderCodeVerifier is our own PKCE verifier towards the provider.
+	ProviderCodeVerifier string
+	CreatedAt            time.Time
+	ExpiresAt            time.Time
+}
+
+// NewIdentity links a provider account to a user.
+type NewIdentity struct {
+	UserID         string
+	Provider       string
+	ProviderUserID string
+	Email          string
+	SignedInAt     time.Time
+}
+
+// NewAuthCode is what the store keeps for an authorization code: its hash, never the code itself.
+type NewAuthCode struct {
+	Hash          []byte
+	UserID        string
+	CodeChallenge string
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+}
+
+// UsedAuthCode describes an authorization code that was just marked as used.
+type UsedAuthCode struct {
+	UserID        string
+	CodeChallenge string
 }
 
 // UserQuery selects a page of users, newest first.
@@ -152,4 +199,17 @@ type Store interface {
 	// when codeHash matches its code and fewer than maximumAttempts wrong codes were tried. Any
 	// other attempt counts as a wrong code and gives ErrInvalidLink.
 	UseOneTimeCode(ctx context.Context, userID string, purpose Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) error
+	SaveOAuthFlow(ctx context.Context, flow OAuthFlow) error
+	// TakeOAuthFlow removes and returns the unexpired flow with this state hash, so a state works
+	// once. Any other state gives ErrInvalidOAuthState.
+	TakeOAuthFlow(ctx context.Context, stateHash []byte, now time.Time) (OAuthFlow, error)
+	// SignInIdentity records a sign-in with the provider account and returns its user's ID, or
+	// ErrUserNotFound when the account is linked to no user.
+	SignInIdentity(ctx context.Context, provider, providerUserID string, signedInAt time.Time) (string, error)
+	// LinkIdentity links the provider account to the user, unless it is already linked to a user.
+	LinkIdentity(ctx context.Context, identity NewIdentity) error
+	SaveAuthCode(ctx context.Context, code NewAuthCode) error
+	// UseAuthCode atomically marks an unused, unexpired authorization code as used. Any other
+	// code gives ErrInvalidAuthCode.
+	UseAuthCode(ctx context.Context, hash []byte, usedAt time.Time) (UsedAuthCode, error)
 }

@@ -484,3 +484,91 @@ func TestRevokeAllSessionsEndsEverySessionOfTheUser(t *testing.T) {
 	assert.True(t, first.SessionRevoked)
 	assert.True(t, second.SessionRevoked)
 }
+
+func TestAnOAuthFlowCanBeTakenOnceBeforeItExpires(t *testing.T) {
+	store := newStore(t)
+	flow := account.OAuthFlow{
+		StateHash: codeHash("state"), Provider: "github", RedirectTo: "https://app.example.com/",
+		CodeChallenge: "challenge", ProviderCodeVerifier: "verifier", CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute),
+	}
+	require.NoError(t, store.SaveOAuthFlow(t.Context(), flow))
+
+	taken, firstErr := store.TakeOAuthFlow(t.Context(), codeHash("state"), now)
+	_, secondErr := store.TakeOAuthFlow(t.Context(), codeHash("state"), now)
+
+	require.NoError(t, firstErr)
+	assert.Equal(t, "github", taken.Provider)
+	assert.Equal(t, "https://app.example.com/", taken.RedirectTo)
+	assert.Equal(t, "challenge", taken.CodeChallenge)
+	assert.Equal(t, "verifier", taken.ProviderCodeVerifier)
+	require.ErrorIs(t, secondErr, account.ErrInvalidOAuthState)
+}
+
+func TestAnExpiredOAuthFlowCannotBeTaken(t *testing.T) {
+	store := newStore(t)
+	require.NoError(t, store.SaveOAuthFlow(t.Context(), account.OAuthFlow{
+		StateHash: codeHash("state"), Provider: "github", RedirectTo: "https://app.example.com/",
+		CodeChallenge: "challenge", ProviderCodeVerifier: "verifier", CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute),
+	}))
+
+	_, err := store.TakeOAuthFlow(t.Context(), codeHash("state"), now.Add(10*time.Minute))
+
+	require.ErrorIs(t, err, account.ErrInvalidOAuthState)
+}
+
+func TestAProviderAccountStaysLinkedToItsFirstUser(t *testing.T) {
+	store := newStore(t)
+	first, _ := createUserWithSession(t, store)
+	second, err := store.CreateUser(t.Context(), account.NewUser{Email: "bob@example.com", CreatedAt: now})
+	require.NoError(t, err)
+	_, notLinkedErr := store.SignInIdentity(t.Context(), "github", "42", now)
+	require.NoError(t, store.LinkIdentity(t.Context(), account.NewIdentity{UserID: first.ID, Provider: "github", ProviderUserID: "42", Email: "alice@example.com", SignedInAt: now}))
+
+	require.NoError(t, store.LinkIdentity(t.Context(), account.NewIdentity{UserID: second.ID, Provider: "github", ProviderUserID: "42", Email: "bob@example.com", SignedInAt: now}))
+
+	require.ErrorIs(t, notLinkedErr, account.ErrUserNotFound)
+	userID, err := store.SignInIdentity(t.Context(), "github", "42", now.Add(time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, userID)
+}
+
+func saveAuthCode(t *testing.T, store *postgres.Store, userID string) {
+	t.Helper()
+	require.NoError(t, store.SaveAuthCode(t.Context(), account.NewAuthCode{
+		Hash: codeHash("auth code"), UserID: userID, CodeChallenge: "challenge", CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+	}))
+}
+
+func TestAnAuthorizationCodeWorksOnce(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	saveAuthCode(t, store, user.ID)
+
+	used, firstErr := store.UseAuthCode(t.Context(), codeHash("auth code"), now)
+	_, secondErr := store.UseAuthCode(t.Context(), codeHash("auth code"), now)
+
+	require.NoError(t, firstErr)
+	assert.Equal(t, account.UsedAuthCode{UserID: user.ID, CodeChallenge: "challenge"}, used)
+	require.ErrorIs(t, secondErr, account.ErrInvalidAuthCode)
+}
+
+func TestAnExpiredAuthorizationCodeCannotBeUsed(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	saveAuthCode(t, store, user.ID)
+
+	_, err := store.UseAuthCode(t.Context(), codeHash("auth code"), now.Add(5*time.Minute))
+
+	require.ErrorIs(t, err, account.ErrInvalidAuthCode)
+}
+
+func TestDeletingAUserRemovesTheirIdentities(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	require.NoError(t, store.LinkIdentity(t.Context(), account.NewIdentity{UserID: user.ID, Provider: "github", ProviderUserID: "42", Email: "alice@example.com", SignedInAt: now}))
+
+	require.NoError(t, store.DeleteUser(t.Context(), user.ID))
+
+	_, err := store.SignInIdentity(t.Context(), "github", "42", now)
+	require.ErrorIs(t, err, account.ErrUserNotFound)
+}

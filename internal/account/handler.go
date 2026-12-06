@@ -40,6 +40,8 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("POST /resend", handler.resend)
 	router.HandleFunc("POST /recover", handler.recover)
 	router.HandleFunc("POST /otp", handler.requestMagicLink)
+	router.HandleFunc("GET /authorize", handler.authorize)
+	router.HandleFunc("GET /callback", handler.callback)
 	handler.registerAdmin(router)
 }
 
@@ -50,6 +52,11 @@ type credentialsRequest struct {
 
 type refreshRequest struct {
 	RefreshToken string `json:"refresh_token"`
+}
+
+type authCodeRequest struct {
+	AuthCode     string `json:"auth_code"`
+	CodeVerifier string `json:"code_verifier"`
 }
 
 // verifyRequest carries either the token of an email link, or the address and the code of the email.
@@ -142,13 +149,19 @@ func (handler *Handler) token(writer http.ResponseWriter, request *http.Request)
 			return
 		}
 		signedIn, err = handler.service.Refresh(request.Context(), body.RefreshToken)
+	case "pkce":
+		var body authCodeRequest
+		if !decodeBody(writer, request, &body) {
+			return
+		}
+		signedIn, err = handler.service.ExchangeAuthCode(request.Context(), body.AuthCode, body.CodeVerifier)
 	default:
-		writeError(writer, http.StatusBadRequest, "unsupported_grant_type", "grant_type must be password or refresh_token")
+		writeError(writer, http.StatusBadRequest, "unsupported_grant_type", "grant_type must be password, refresh_token or pkce")
 		return
 	}
 
 	switch {
-	case errors.Is(err, ErrInvalidCredentials), errors.Is(err, ErrInvalidRefreshToken):
+	case errors.Is(err, ErrInvalidCredentials), errors.Is(err, ErrInvalidRefreshToken), errors.Is(err, ErrInvalidAuthCode):
 		writeError(writer, http.StatusBadRequest, "invalid_grant", err.Error())
 	case errors.Is(err, ErrEmailNotConfirmed):
 		writeError(writer, http.StatusBadRequest, "email_not_confirmed", ErrEmailNotConfirmed.Error())
@@ -274,6 +287,61 @@ func writeEmailResult(writer http.ResponseWriter, request *http.Request, err err
 		writer.Header().Set("Cache-Control", "no-store")
 		writer.WriteHeader(http.StatusAccepted)
 	}
+}
+
+// authorize starts an OAuth sign-in. The browser comes here without an API key, so errors are
+// shown as JSON rather than redirected: redirect_to is not trusted until it is checked.
+func (handler *Handler) authorize(writer http.ResponseWriter, request *http.Request) {
+	query := request.URL.Query()
+	providerURL, err := handler.service.StartOAuth(request.Context(), OAuthStart{
+		Provider:            query.Get("provider"),
+		RedirectTo:          query.Get("redirect_to"),
+		CodeChallenge:       query.Get("code_challenge"),
+		CodeChallengeMethod: query.Get("code_challenge_method"),
+	})
+	switch {
+	case errors.Is(err, ErrUnknownProvider):
+		writeError(writer, http.StatusBadRequest, "unsupported_provider", ErrUnknownProvider.Error())
+	case errors.Is(err, ErrRedirectNotAllowed):
+		writeError(writer, http.StatusBadRequest, "invalid_redirect", ErrRedirectNotAllowed.Error())
+	case errors.Is(err, ErrInvalidCodeChallenge):
+		writeError(writer, http.StatusBadRequest, "invalid_request", ErrInvalidCodeChallenge.Error())
+	case err != nil:
+		writeInternalError(writer, request, err)
+	default:
+		redirect(writer, request, providerURL)
+	}
+}
+
+// callback is where the provider sends the browser back.
+func (handler *Handler) callback(writer http.ResponseWriter, request *http.Request) {
+	query := request.URL.Query()
+	applicationURL, err := handler.service.FinishOAuth(request.Context(), query.Get("state"), query.Get("code"), query.Get("error"))
+
+	var oauthError *OAuthError
+	switch {
+	case errors.Is(err, ErrInvalidOAuthState):
+		writeError(writer, http.StatusBadRequest, "invalid_state", ErrInvalidOAuthState.Error())
+	case errors.As(err, &oauthError):
+		if oauthError.Code == OAuthServerError {
+			slog.ErrorContext(request.Context(), "OAuth sign-in failed", "error", oauthError.Err)
+		}
+		redirect(writer, request, oauthError.RedirectURL)
+	case err != nil:
+		writeInternalError(writer, request, err)
+	default:
+		redirect(writer, request, applicationURL)
+	}
+}
+
+// redirect sends the browser on without letting the URL, which carries a state or code, be
+// cached or leak through the Referer header of the next page.
+func redirect(writer http.ResponseWriter, request *http.Request, target string) {
+	writer.Header().Set("Cache-Control", "no-store")
+	writer.Header().Set("Referrer-Policy", "no-referrer")
+	// The request never picks target: it is the provider URL built from configuration, or a
+	// redirect_to that StartOAuth checked against the allowed origins before storing it.
+	http.Redirect(writer, request, target, http.StatusFound) //nolint:gosec // G710: target is never taken from the request, see above
 }
 
 func (handler *Handler) signOut(writer http.ResponseWriter, request *http.Request) {

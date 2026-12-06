@@ -1,8 +1,8 @@
 # baseveo-auth
 
-Authentification de Baseveo : inscription et connexion par email et mot de passe, connexion sans mot de passe par lien ou code reçu par email, confirmation d'adresse et réinitialisation du mot de passe par email, sessions, émission et rafraîchissement des JWT, administration des utilisateurs.
+Authentification de Baseveo : inscription et connexion par email et mot de passe, connexion sans mot de passe par lien ou code reçu par email, connexion avec Google ou GitHub (OAuth), confirmation d'adresse et réinitialisation du mot de passe par email, sessions, émission et rafraîchissement des JWT, administration des utilisateurs.
 
-Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`. Choix de sécurité : `baseveo-docs/decisions/0002-jetons-et-mots-de-passe.md` `0012-emails-confirmation-et-reinitialisation.md` et `0013-magic-links-et-codes.md`.
+Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`. Choix de sécurité : `baseveo-docs/decisions/0002-jetons-et-mots-de-passe.md` `0012-emails-confirmation-et-reinitialisation.md`, `0013-magic-links-et-codes.md` et `0014-oauth.md`.
 
 ## API
 
@@ -13,6 +13,7 @@ Les routes n'ont pas de préfixe : le gateway publie le service sous `/auth/v1` 
 | `POST /signup` | `{"email", "password"}` | 201 et une session ; 202 `{"confirmation_sent": true}` si la confirmation est obligatoire |
 | `POST /token?grant_type=password` | `{"email", "password"}` | 200 et une session |
 | `POST /token?grant_type=refresh_token` | `{"refresh_token"}` | 200 et une nouvelle session |
+| `POST /token?grant_type=pkce` | `{"auth_code", "code_verifier"}` | 200 et une session, après une connexion OAuth |
 | `GET /user` | en-tête `Authorization: Bearer <access_token>` | 200 et l'utilisateur |
 | `PUT /user` | en-tête `Authorization: Bearer <access_token>`, `{"password"}` | 200 et l'utilisateur ; ses autres sessions sont révoquées |
 | `POST /logout` | en-tête `Authorization: Bearer <access_token>` | 204 |
@@ -20,6 +21,8 @@ Les routes n'ont pas de préfixe : le gateway publie le service sous `/auth/v1` 
 | `POST /resend` | `{"email"}` | 202, qu'un email parte ou non |
 | `POST /recover` | `{"email"}` | 202, qu'un email parte ou non |
 | `POST /otp` | `{"email", "create_user"}` ; `create_user` vaut `true` par défaut | 202, qu'un email parte ou non |
+| `GET /authorize?provider&redirect_to&code_challenge&code_challenge_method=S256` | ouvert par le navigateur, sans clé API | 302 vers le fournisseur |
+| `GET /callback` | ouvert par le fournisseur, sans clé API | 302 vers `redirect_to?code=…` ou `redirect_to?error=…` |
 | `GET /admin/users?page=1&per_page=50&email=` | clé `service_role` | 200 et `{"users", "total"}` |
 | `POST /admin/users` | clé `service_role`, `{"email", "password"}` | 201 et l'utilisateur, sans session |
 | `DELETE /admin/users/{id}` | clé `service_role` | 204 |
@@ -45,6 +48,18 @@ Avec `EMAIL_CONFIRMATION_REQUIRED=true`, l'inscription ne renvoie pas de session
 
 Les emails partent en arrière-plan, après la réponse : un échec d'envoi apparaît dans les logs du service, pas dans la réponse.
 
+## OAuth
+
+Connexion avec Google ou GitHub, en « authorization code » avec PKCE et seulement lui : aucun jeton ne passe dans une URL.
+
+1. L'application tire un `code_verifier` aléatoire (43 à 128 caractères), calcule `code_challenge`, le SHA-256 du vérificateur en base64url sans `=`, et envoie le navigateur sur `GET /auth/v1/authorize?provider=github&redirect_to=…&code_challenge=…&code_challenge_method=S256`.
+2. Après la connexion chez le fournisseur, le navigateur revient sur `redirect_to?code=…`.
+3. L'application échange ce code et son `code_verifier` contre une session par `POST /auth/v1/token?grant_type=pkce`.
+
+`redirect_to` doit avoir l'origine de `SITE_URL` ou d'une des `ADDITIONAL_REDIRECT_URLS` ; absent, il vaut `SITE_URL`. L'état du flux dure 10 minutes, le code 5 minutes ; l'un et l'autre ne servent qu'une fois, et un mauvais `code_verifier` gâche le code.
+
+À la première connexion, un compte existant avec la même adresse reçoit l'identité du fournisseur, à condition que le fournisseur ait vérifié l'adresse ; sinon le navigateur revient avec `error=email_not_verified`. Une adresse inconnue donne un compte sans mot de passe, déjà confirmé. Un compte non confirmé perd son mot de passe et ses sessions, comme avec un magic link. Les autres erreurs reviennent en `error=access_denied` (refus chez le fournisseur) ou `error=server_error` (détail dans les logs du service).
+
 ## Configuration
 
 | Variable | Défaut | Rôle |
@@ -59,7 +74,11 @@ Les emails partent en arrière-plan, après la réponse : un échec d'envoi appa
 | `SMTP_PORT` | `587` | `465` pour TLS dès la connexion ; sinon STARTTLS dès que le serveur le propose |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | vides | Identifiants SMTP, envoyés seulement sur une connexion chiffrée (ou vers localhost) |
 | `SMTP_SENDER` | obligatoire avec `SMTP_HOST` | Expéditeur, par exemple `Baseveo <no-reply@example.com>` |
-| `SITE_URL` | obligatoire avec `SMTP_HOST` | Page de l'application ouverte par les liens, en http ou https |
+| `SITE_URL` | obligatoire avec `SMTP_HOST` ou un fournisseur OAuth | Page de l'application ouverte par les liens, et retour par défaut après OAuth, en http ou https |
+| `ADDITIONAL_REDIRECT_URLS` | vide | Autres origines où OAuth peut revenir, séparées par des virgules (par exemple `http://localhost:3000`) |
+| `PUBLIC_URL` | obligatoire avec un fournisseur OAuth | Adresse publique du gateway ; à déclarer chez chaque fournisseur comme `PUBLIC_URL/auth/v1/callback` |
+| `OAUTH_GOOGLE_CLIENT_ID`, `OAUTH_GOOGLE_CLIENT_SECRET` | vides | Active la connexion Google |
+| `OAUTH_GITHUB_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_SECRET` | vides | Active la connexion GitHub |
 | `EMAIL_CONFIRMATION_REQUIRED` | `false` | `true` refuse la connexion tant que l'adresse n'est pas confirmée ; demande `SMTP_HOST` |
 | `PORT` | `8001` | Port d'écoute |
 
@@ -87,7 +106,8 @@ docker stop baseveo-auth-test-db
 
 ## Pas encore fait
 
-- OAuth, MFA.
+- MFA.
+- OAuth : fournisseur OpenID Connect générique, retour vers un schéma d'application mobile (`myapp://`), liste des identités dans `GET /user`.
 - Changement d'adresse email, modèles d'email personnalisables, nettoyage des jetons expirés et des comptes jamais confirmés.
 - Limitation de débit : prévue dans le gateway. Sans lui, la connexion par mot de passe est exposée au bruteforce.
 - Sans confirmation obligatoire, `POST /signup` répond encore 409 quand l'email existe déjà, ce qui révèle les comptes existants.
