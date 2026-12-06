@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ const tokenBytes = 32
 type PasswordHasher interface {
 	Hash(password string) (string, error)
 	Verify(password, encodedHash string) (bool, error)
+	// NeedsRehash reports whether encodedHash was made with other parameters than Hash uses.
+	NeedsRehash(encodedHash string) (bool, error)
 }
 
 // AccessTokenIssuer signs access tokens.
@@ -200,11 +203,35 @@ func (service *Service) SignInWithPassword(ctx context.Context, email, password 
 	if !matches {
 		return SignedIn{}, ErrInvalidCredentials
 	}
+	service.upgradePasswordHash(ctx, storedUser, password)
 	// Checked only after the password, so that this answer reveals nothing to someone who does not know it.
 	if service.dependencies.EmailConfirmationRequired && storedUser.EmailConfirmedAt.IsZero() {
 		return SignedIn{}, ErrEmailNotConfirmed
 	}
 	return service.openSession(ctx, storedUser.User)
+}
+
+// upgradePasswordHash rehashes the password with the current parameters when its stored hash
+// was made with older ones: the password is only known at sign-in, so this is the one chance to
+// raise its cost (decision 0015). A failure is logged and does not block the sign-in, since the
+// old hash still works and the next sign-in tries again.
+func (service *Service) upgradePasswordHash(ctx context.Context, storedUser StoredUser, password string) {
+	needed, err := service.dependencies.PasswordHasher.NeedsRehash(storedUser.PasswordHash)
+	if err != nil {
+		slog.ErrorContext(ctx, "check password hash parameters", "user_id", storedUser.ID, "error", err)
+		return
+	}
+	if !needed {
+		return
+	}
+	newHash, err := service.dependencies.PasswordHasher.Hash(password)
+	if err != nil {
+		slog.ErrorContext(ctx, "rehash password", "user_id", storedUser.ID, "error", err)
+		return
+	}
+	if err := service.dependencies.Store.ReplacePasswordHash(ctx, storedUser.ID, storedUser.PasswordHash, newHash); err != nil {
+		slog.ErrorContext(ctx, "store rehashed password", "user_id", storedUser.ID, "error", err)
+	}
 }
 
 // Refresh exchanges a refresh token for new tokens in the same session. Each refresh token

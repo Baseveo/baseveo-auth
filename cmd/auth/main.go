@@ -33,6 +33,8 @@ const (
 	emailTimeout = 30 * time.Second
 	// oauthTimeout bounds each call to an OAuth provider, while the user's browser waits.
 	oauthTimeout = 10 * time.Second
+	// maximumConcurrentHashes caps password hashing at 4 × 64 MiB = 256 MiB (decision 0015).
+	maximumConcurrentHashes = 4
 )
 
 func main() {
@@ -66,7 +68,7 @@ func run() error {
 	accessTokens := accesstoken.NewIssuer(settings.JWTSecret, settings.JWTIssuer, settings.AccessTokenLifetime, time.Now)
 	dependencies := account.Dependencies{
 		Store:                postgres.NewStore(pool),
-		PasswordHasher:       password.NewHasher(password.RecommendedParameters, rand.Reader),
+		PasswordHasher:       password.NewHasher(password.RecommendedParameters, rand.Reader, maximumConcurrentHashes),
 		AccessTokens:         accessTokens,
 		RefreshTokenLifetime: settings.RefreshTokenLifetime,
 		Now:                  time.Now,

@@ -263,6 +263,21 @@ func (store *Store) UpdatePassword(ctx context.Context, userID, passwordHash str
 	return nil
 }
 
+// ReplacePasswordHash swaps currentHash for newHash only while the stored hash is still
+// currentHash. updated_at stays as it is: the password itself has not changed.
+func (store *Store) ReplacePasswordHash(ctx context.Context, userID, currentHash, newHash string) error {
+	_, err := store.pool.Exec(ctx, `
+		UPDATE auth.users
+		SET password_hash = $3
+		WHERE id = $1::uuid AND password_hash = $2`,
+		userID, currentHash, newHash,
+	)
+	if err != nil {
+		return fmt.Errorf("replace password hash: %w", err)
+	}
+	return nil
+}
+
 // ConfirmEmail sets the confirmation time unless the address is already confirmed.
 func (store *Store) ConfirmEmail(ctx context.Context, userID string, confirmedAt time.Time) error {
 	_, err := store.pool.Exec(ctx, `

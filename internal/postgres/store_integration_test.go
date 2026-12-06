@@ -153,7 +153,7 @@ func TestFullAccountFlowAgainstPostgres(t *testing.T) {
 	clock := func() time.Time { return now }
 	service, err := account.NewService(account.Dependencies{
 		Store:                store,
-		PasswordHasher:       password.NewHasher(password.Parameters{Memory: 64, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32}, random),
+		PasswordHasher:       password.NewHasher(password.Parameters{Memory: 64, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32}, random, 4),
 		AccessTokens:         accesstoken.NewIssuer([]byte("test-secret-of-at-least-thirty-two-bytes"), "test", time.Hour, clock),
 		RefreshTokenLifetime: time.Hour,
 		Now:                  clock,
@@ -571,4 +571,27 @@ func TestDeletingAUserRemovesTheirIdentities(t *testing.T) {
 
 	_, err := store.SignInIdentity(t.Context(), "github", "42", now)
 	require.ErrorIs(t, err, account.ErrUserNotFound)
+}
+
+func TestReplacePasswordHashReplacesTheHashItWasGiven(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+
+	require.NoError(t, store.ReplacePasswordHash(t.Context(), user.ID, "hash", "stronger hash"))
+
+	found, err := store.FindUserByEmail(t.Context(), "alice@example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "stronger hash", found.PasswordHash)
+}
+
+func TestReplacePasswordHashKeepsAPasswordChangedMeanwhile(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	require.NoError(t, store.UpdatePassword(t.Context(), user.ID, "new password hash", now))
+
+	require.NoError(t, store.ReplacePasswordHash(t.Context(), user.ID, "hash", "stronger hash"))
+
+	found, err := store.FindUserByEmail(t.Context(), "alice@example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "new password hash", found.PasswordHash)
 }

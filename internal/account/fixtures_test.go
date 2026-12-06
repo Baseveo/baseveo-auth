@@ -99,7 +99,7 @@ func newFixtureWith(t *testing.T, mode emailMode, configure func(*account.Depend
 	mailer := &recordingMailer{}
 	dependencies := account.Dependencies{
 		Store:                store,
-		PasswordHasher:       password.NewHasher(cheapHashing, random),
+		PasswordHasher:       password.NewHasher(cheapHashing, random, 4),
 		AccessTokens:         accessTokens,
 		RefreshTokenLifetime: testRefreshTokenLifetime,
 		Now:                  clock.Now,
@@ -347,6 +347,17 @@ func (store *memoryStore) UpdatePassword(_ context.Context, userID, passwordHash
 	}
 	user.PasswordHash = passwordHash
 	store.users[userID] = user
+	return nil
+}
+
+func (store *memoryStore) ReplacePasswordHash(_ context.Context, userID, currentHash, newHash string) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	user, found := store.users[userID]
+	if found && user.PasswordHash == currentHash {
+		user.PasswordHash = newHash
+		store.users[userID] = user
+	}
 	return nil
 }
 

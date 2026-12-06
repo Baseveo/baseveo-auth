@@ -21,11 +21,12 @@ type Parameters struct {
 	KeyLength   uint32
 }
 
-// RecommendedParameters follow the OWASP Password Storage Cheat Sheet minimum for Argon2id.
+// RecommendedParameters follow the second recommended option of RFC 9106 (decision 0015), well
+// above the OWASP minimum. Each hash takes 64 MiB, so the hasher bounds how many run at once.
 var RecommendedParameters = Parameters{
-	Memory:      19 * 1024,
-	Iterations:  2,
-	Parallelism: 1,
+	Memory:      64 * 1024,
+	Iterations:  3,
+	Parallelism: 4,
 	SaltLength:  16,
 	KeyLength:   32,
 }
@@ -40,15 +41,28 @@ var ErrMalformedHash = errors.New("malformed password hash")
 type Hasher struct {
 	parameters Parameters
 	random     io.Reader
+	// slots holds one token per hash in progress. Without a bound, a burst of sign-ins would
+	// allocate parameters.Memory each and could exhaust the server's memory.
+	slots chan struct{}
 }
 
-// NewHasher returns a hasher drawing salts from random, which must be crypto/rand.Reader in production.
-func NewHasher(parameters Parameters, random io.Reader) *Hasher {
-	return &Hasher{parameters: parameters, random: random}
+// NewHasher returns a hasher drawing salts from random, which must be crypto/rand.Reader in
+// production. At most maximumConcurrent hashes run at once; the others wait their turn.
+func NewHasher(parameters Parameters, random io.Reader, maximumConcurrent int) *Hasher {
+	return &Hasher{parameters: parameters, random: random, slots: make(chan struct{}, maximumConcurrent)}
+}
+
+// acquire waits for a free slot and returns the function that gives it back.
+func (hasher *Hasher) acquire() func() {
+	hasher.slots <- struct{}{}
+	return func() { <-hasher.slots }
 }
 
 // Hash returns the password's hash in PHC format, with its own random salt.
 func (hasher *Hasher) Hash(password string) (string, error) {
+	release := hasher.acquire()
+	defer release()
+
 	salt := make([]byte, hasher.parameters.SaltLength)
 	if _, err := io.ReadFull(hasher.random, salt); err != nil {
 		return "", fmt.Errorf("generate salt: %w", err)
@@ -73,10 +87,22 @@ func (hasher *Hasher) Verify(password, encodedHash string) (bool, error) {
 		return false, err
 	}
 
+	release := hasher.acquire()
+	defer release()
 	candidate := argon2.IDKey([]byte(password), salt,
 		parameters.Iterations, parameters.Memory, parameters.Parallelism, parameters.KeyLength)
 
 	return subtle.ConstantTimeCompare(candidate, key) == 1, nil
+}
+
+// NeedsRehash reports whether encodedHash was made with other parameters than the hasher's, so
+// that it can be replaced the next time the password is known, after a successful sign-in.
+func (hasher *Hasher) NeedsRehash(encodedHash string) (bool, error) {
+	parameters, _, _, err := decode(encodedHash)
+	if err != nil {
+		return false, err
+	}
+	return parameters != hasher.parameters, nil
 }
 
 func decode(encodedHash string) (Parameters, []byte, []byte, error) {

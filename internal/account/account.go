@@ -185,6 +185,10 @@ type Store interface {
 	// UpdatePassword replaces the user's password hash, or returns ErrUserNotFound. An empty
 	// hash removes the password.
 	UpdatePassword(ctx context.Context, userID, passwordHash string, updatedAt time.Time) error
+	// ReplacePasswordHash swaps currentHash for newHash, the same password hashed with newer
+	// parameters. It does nothing when the stored hash is no longer currentHash, so that a
+	// password changed meanwhile is never overwritten by the old one.
+	ReplacePasswordHash(ctx context.Context, userID, currentHash, newHash string) error
 	// ConfirmEmail records that the user proved access to their address. Confirming an already
 	// confirmed address keeps its first confirmation time.
 	ConfirmEmail(ctx context.Context, userID string, confirmedAt time.Time) error
