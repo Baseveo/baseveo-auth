@@ -15,7 +15,7 @@ Service Go d'authentification de Baseveo : inscription, connexion par mot de pas
 
 - `internal/account` : cas d'usage (`service.go`), règles email et mot de passe (`rules.go`), API HTTP (`handler.go`, et `admin.go` pour `/admin/users`, réservé à `service_role`), interface `Store`
 - `internal/password` : hachage Argon2id au format PHC
-- `internal/accesstoken` : émission et vérification des JWT HS256
+- `internal/accesstoken` : émission et vérification des access tokens à signature hybride ML-DSA-65 + Ed25519 (paquet `accesstoken` de baseveo-go), JWKS et sous-commande `generate-signing-key`
 - `internal/postgres` : implémentation de `account.Store`, migrations SQL embarquées dans `migrations/`, appliquées au démarrage
 - `internal/config` : variables d'environnement
 

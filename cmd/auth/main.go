@@ -38,6 +38,15 @@ const (
 )
 
 func main() {
+	// "auth generate-signing-key" prints a new JWT_SIGNING_KEY and its JWT_PUBLIC_KEYS: OpenSSL
+	// cannot produce the hybrid keys of decision 0015.
+	if len(os.Args) == 2 && os.Args[1] == "generate-signing-key" {
+		if err := accesstoken.WriteNewKey(os.Stdout, rand.Reader); err != nil {
+			slog.Error("generate signing key", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("service stopped", "error", err)
 		os.Exit(1)
@@ -65,7 +74,10 @@ func run() error {
 		return fmt.Errorf("migrate database: %w", err)
 	}
 
-	accessTokens := accesstoken.NewIssuer(settings.JWTSecret, settings.JWTIssuer, settings.AccessTokenLifetime, time.Now)
+	accessTokens, err := accesstoken.NewIssuer(settings.SigningKey, settings.OtherPublicKeys, settings.JWTIssuer, settings.AccessTokenLifetime, time.Now)
+	if err != nil {
+		return fmt.Errorf("create access token issuer: %w", err)
+	}
 	dependencies := account.Dependencies{
 		Store:                postgres.NewStore(pool),
 		PasswordHasher:       password.NewHasher(password.RecommendedParameters, rand.Reader, maximumConcurrentHashes),
@@ -104,6 +116,7 @@ func run() error {
 	router.Handle("GET /healthz", health.NewHandler("auth"))
 	api := http.NewServeMux()
 	account.NewHandler(service, accessTokens).Register(api)
+	api.Handle("GET /.well-known/jwks.json", accesstoken.JWKSHandler(accessTokens))
 	router.Handle("/", guard.Wrap(api))
 
 	address := ":" + settings.Port

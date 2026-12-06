@@ -26,9 +26,12 @@ Les routes n'ont pas de préfixe : le gateway publie le service sous `/auth/v1` 
 | `GET /admin/users?page=1&per_page=50&email=` | clé `service_role` | 200 et `{"users", "total"}` |
 | `POST /admin/users` | clé `service_role`, `{"email", "password"}` | 201 et l'utilisateur, sans session |
 | `DELETE /admin/users/{id}` | clé `service_role` | 204 |
+| `GET /.well-known/jwks.json` | | 200 et `{"keys"}`, les clés publiques acceptées ; cache public de 5 minutes |
 | `GET /healthz` | | 200 |
 
 Les routes `/admin` servent au Studio et au code serveur. Elles n'acceptent que le rôle `service_role`, lu dans l'en-tête `X-Baseveo-Role` posé par le gateway : 401 `missing_identity` sans cet en-tête, 403 `forbidden` pour `anon` ou un utilisateur connecté. La liste va du plus récent au plus ancien ; `email` filtre sur une partie de l'adresse, sans tenir compte de la casse ; `per_page` vaut au plus 1000. Créer un utilisateur applique les mêmes règles que l'inscription. Supprimer un utilisateur supprime ses sessions : ses refresh tokens ne marchent plus, mais ses access tokens restent valides jusqu'à leur expiration.
+
+Les access tokens sont signés deux fois, en ML-DSA-65 et en Ed25519, et ne sont valides que si les deux signatures le sont (décision 0015) : `alg` vaut `baseveo-ML-DSA-65-Ed25519` et `kid` nomme la clé. Un jeton pèse environ 5 Ko. Les tiers peuvent vérifier les jetons avec le paquet `accesstoken` de `baseveo-go` et les clés du JWKS, publiées sous le type `AKP` (clé ML-DSA-65 puis Ed25519 dans `pub`).
 
 Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expires_at", "refresh_token", "user"}`, et un utilisateur `{"id", "email", "created_at", "email_confirmed_at"}` (`null` tant que l'adresse n'est pas confirmée). Les erreurs valent `{"error", "message"}`, avec pour `error` : `invalid_request`, `invalid_email`, `weak_password`, `email_taken`, `unsupported_grant_type`, `invalid_grant`, `email_not_confirmed`, `invalid_link`, `email_disabled`, `invalid_token`, `missing_identity`, `forbidden`, `user_not_found` ou `internal_error`.
 
@@ -66,7 +69,8 @@ Connexion avec Google ou GitHub, en « authorization code » avec PKCE et seulem
 | --- | --- | --- |
 | `DATABASE_URL` | obligatoire | Postgres ; le service crée et migre le schéma `auth` au démarrage |
 | `GATEWAY_SECRET` | obligatoire | Secret propre au service, que le gateway envoie dans `X-Baseveo-Gateway-Secret` ; 32 octets au moins. Sans lui, toute route sauf `/healthz` répond 401 |
-| `JWT_SECRET` | obligatoire, 32 octets minimum | Clé HS256 partagée avec les services qui vérifient les jetons |
+| `JWT_SIGNING_KEY` | obligatoire | Clé privée qui signe les access tokens ; seul ce service la détient. `auth generate-signing-key` en crée une |
+| `JWT_PUBLIC_KEYS` | vide | Autres clés publiques encore acceptées, séparées par des virgules, par exemple l'ancienne clé pendant une rotation |
 | `JWT_ISSUER` | `baseveo-auth` | Claim `iss` |
 | `ACCESS_TOKEN_LIFETIME` | `15m` | Durée de vie des access tokens |
 | `REFRESH_TOKEN_LIFETIME` | `720h` | Durée de vie des refresh tokens |
@@ -85,8 +89,16 @@ Connexion avec Google ou GitHub, en « authorization code » avec PKCE et seulem
 ## Lancer
 
 ```bash
-make build && DATABASE_URL=postgres://... JWT_SECRET=... GATEWAY_SECRET=... ./bin/auth
+make build && ./bin/auth generate-signing-key
 ```
+
+La commande affiche `JWT_SIGNING_KEY`, à donner à ce service, et `JWT_PUBLIC_KEYS`, à donner au gateway et à realtime. Puis :
+
+```bash
+DATABASE_URL=postgres://... JWT_SIGNING_KEY=... GATEWAY_SECRET=... ./bin/auth
+```
+
+Pour changer de clé sans coupure : ajouter la nouvelle clé publique à `JWT_PUBLIC_KEYS` du gateway et de realtime ; donner ici la nouvelle `JWT_SIGNING_KEY`, avec l'ancienne clé publique dans `JWT_PUBLIC_KEYS` ; retirer l'ancienne clé publique partout une durée d'access token plus tard (15 minutes par défaut).
 
 ## Vérifier
 

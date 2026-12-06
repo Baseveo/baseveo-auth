@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"maps"
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -10,12 +11,24 @@ import (
 
 	"github.com/baseveo/baseveo-auth/internal/config"
 	"github.com/baseveo/baseveo-auth/internal/oauth"
+	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
 
-const (
-	validSecret        = "a-secret-that-is-at-least-32-bytes-long"
-	validGatewaySecret = "a-gateway-secret-of-at-least-32-bytes"
+const validGatewaySecret = "a-gateway-secret-of-at-least-32-bytes"
+
+// validSigningKey and previousPublicKey are fixed keys, so every test reads the same values.
+var (
+	validSigningKey   = generatedKey(1).Encode()
+	previousPublicKey = generatedKey(2).Public().Encode()
 )
+
+func generatedKey(seed byte) *basetoken.PrivateKey {
+	key, err := basetoken.GenerateKey(rand.NewChaCha8([32]byte{seed}))
+	if err != nil {
+		panic(err)
+	}
+	return key
+}
 
 func environment(values map[string]string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
@@ -25,15 +38,17 @@ func environment(values map[string]string) func(string) (string, bool) {
 }
 
 func TestLoadAppliesDefaults(t *testing.T) {
-	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret})
+	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret})
 
 	settings, err := config.Load(lookup)
 
 	require.NoError(t, err)
+	require.NotNil(t, settings.SigningKey)
+	assert.Equal(t, validSigningKey, settings.SigningKey.Encode())
 	assert.Equal(t, config.Config{
 		Port:                 "8001",
 		DatabaseURL:          "postgres://localhost/baseveo",
-		JWTSecret:            []byte(validSecret),
+		SigningKey:           settings.SigningKey,
 		GatewaySecret:        validGatewaySecret,
 		JWTIssuer:            "baseveo-auth",
 		AccessTokenLifetime:  15 * time.Minute,
@@ -44,7 +59,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 func TestLoadReadsOverrides(t *testing.T) {
 	lookup := environment(map[string]string{
 		"DATABASE_URL":           "postgres://localhost/baseveo",
-		"JWT_SECRET":             validSecret,
+		"JWT_SIGNING_KEY":        validSigningKey,
 		"GATEWAY_SECRET":         validGatewaySecret,
 		"PORT":                   "9001",
 		"JWT_ISSUER":             "custom",
@@ -67,14 +82,16 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		values          map[string]string
 		expectedProblem string
 	}{
-		{name: "missing database URL", values: map[string]string{"JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret}, expectedProblem: "DATABASE_URL is required"},
-		{name: "short secret", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": "short"}, expectedProblem: "JWT_SECRET must be at least 32 bytes"},
-		{name: "missing gateway secret", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret}, expectedProblem: "GATEWAY_SECRET must be at least 32 bytes"},
-		{name: "short gateway secret", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "GATEWAY_SECRET": "short"}, expectedProblem: "GATEWAY_SECRET must be at least 32 bytes"},
-		{name: "unparsable lifetime", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret, "ACCESS_TOKEN_LIFETIME": "soon"}, expectedProblem: "ACCESS_TOKEN_LIFETIME"},
-		{name: "negative lifetime", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret, "REFRESH_TOKEN_LIFETIME": "-1h"}, expectedProblem: "REFRESH_TOKEN_LIFETIME must be positive"},
-		{name: "confirmation required without SMTP", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret, "EMAIL_CONFIRMATION_REQUIRED": "true"}, expectedProblem: "EMAIL_CONFIRMATION_REQUIRED needs SMTP_HOST"},
-		{name: "unparsable confirmation flag", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret, "EMAIL_CONFIRMATION_REQUIRED": "maybe"}, expectedProblem: "EMAIL_CONFIRMATION_REQUIRED must be true or false"},
+		{name: "missing database URL", values: map[string]string{"JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret}, expectedProblem: "DATABASE_URL is required"},
+		{name: "missing signing key", values: map[string]string{"DATABASE_URL": "postgres://x", "GATEWAY_SECRET": validGatewaySecret}, expectedProblem: "JWT_SIGNING_KEY: invalid access token key"},
+		{name: "malformed signing key", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": "not-a-key", "GATEWAY_SECRET": validGatewaySecret}, expectedProblem: "JWT_SIGNING_KEY: invalid access token key"},
+		{name: "malformed public keys", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "JWT_PUBLIC_KEYS": "not-a-key", "GATEWAY_SECRET": validGatewaySecret}, expectedProblem: "JWT_PUBLIC_KEYS: key 1: invalid access token key"},
+		{name: "missing gateway secret", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey}, expectedProblem: "GATEWAY_SECRET must be at least 32 bytes"},
+		{name: "short gateway secret", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": "short"}, expectedProblem: "GATEWAY_SECRET must be at least 32 bytes"},
+		{name: "unparsable lifetime", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "ACCESS_TOKEN_LIFETIME": "soon"}, expectedProblem: "ACCESS_TOKEN_LIFETIME"},
+		{name: "negative lifetime", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "REFRESH_TOKEN_LIFETIME": "-1h"}, expectedProblem: "REFRESH_TOKEN_LIFETIME must be positive"},
+		{name: "confirmation required without SMTP", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "EMAIL_CONFIRMATION_REQUIRED": "true"}, expectedProblem: "EMAIL_CONFIRMATION_REQUIRED needs SMTP_HOST"},
+		{name: "unparsable confirmation flag", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "EMAIL_CONFIRMATION_REQUIRED": "maybe"}, expectedProblem: "EMAIL_CONFIRMATION_REQUIRED must be true or false"},
 		{name: "SMTP without sender", values: withEmail(map[string]string{"SMTP_SENDER": ""}), expectedProblem: "SMTP_SENDER must be an email address"},
 		{name: "SMTP without site URL", values: withEmail(map[string]string{"SITE_URL": ""}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
 		{name: "relative site URL", values: withEmail(map[string]string{"SITE_URL": "/auth/callback"}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
@@ -98,19 +115,19 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 // withEmail returns a valid configuration with SMTP set, changed by overrides.
 func withEmail(overrides map[string]string) map[string]string {
 	values := map[string]string{
-		"DATABASE_URL":   "postgres://localhost/baseveo",
-		"JWT_SECRET":     validSecret,
-		"GATEWAY_SECRET": validGatewaySecret,
-		"SMTP_HOST":      "smtp.example.com",
-		"SMTP_SENDER":    "Baseveo <no-reply@example.com>",
-		"SITE_URL":       "https://app.example.com/auth/callback",
+		"DATABASE_URL":    "postgres://localhost/baseveo",
+		"JWT_SIGNING_KEY": validSigningKey,
+		"GATEWAY_SECRET":  validGatewaySecret,
+		"SMTP_HOST":       "smtp.example.com",
+		"SMTP_SENDER":     "Baseveo <no-reply@example.com>",
+		"SITE_URL":        "https://app.example.com/auth/callback",
 	}
 	maps.Copy(values, overrides)
 	return values
 }
 
 func TestLoadLeavesEmailOffWithoutSMTPHost(t *testing.T) {
-	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret})
+	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret})
 
 	settings, err := config.Load(lookup)
 
@@ -142,7 +159,7 @@ func TestLoadReadsTheEmailSettings(t *testing.T) {
 func withOAuth(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DATABASE_URL":               "postgres://localhost/baseveo",
-		"JWT_SECRET":                 validSecret,
+		"JWT_SIGNING_KEY":            validSigningKey,
 		"GATEWAY_SECRET":             validGatewaySecret,
 		"SITE_URL":                   "https://app.example.com",
 		"PUBLIC_URL":                 "https://api.example.com",
@@ -154,7 +171,7 @@ func withOAuth(overrides map[string]string) map[string]string {
 }
 
 func TestLoadLeavesOAuthOffWithoutProviders(t *testing.T) {
-	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SECRET": validSecret, "GATEWAY_SECRET": validGatewaySecret})
+	lookup := environment(map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret})
 
 	settings, err := config.Load(lookup)
 
@@ -173,4 +190,19 @@ func TestLoadReadsTheOAuthSettings(t *testing.T) {
 	assert.Equal(t, map[string]oauth.Credentials{"github": {ClientID: "client-id", ClientSecret: "client-secret"}}, settings.OAuth.Providers)
 	require.Len(t, settings.AdditionalRedirectURLs, 1)
 	assert.Equal(t, "http://localhost:3000", settings.AdditionalRedirectURLs[0].String())
+}
+
+func TestLoadReadsThePublicKeysStillAccepted(t *testing.T) {
+	lookup := environment(map[string]string{
+		"DATABASE_URL":    "postgres://localhost/baseveo",
+		"JWT_SIGNING_KEY": validSigningKey,
+		"JWT_PUBLIC_KEYS": previousPublicKey,
+		"GATEWAY_SECRET":  validGatewaySecret,
+	})
+
+	settings, err := config.Load(lookup)
+
+	require.NoError(t, err)
+	require.Len(t, settings.OtherPublicKeys, 1)
+	assert.Equal(t, previousPublicKey, settings.OtherPublicKeys[0].Encode())
 }

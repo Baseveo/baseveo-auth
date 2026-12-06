@@ -18,6 +18,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/account"
 	"github.com/baseveo/baseveo-auth/internal/password"
 	"github.com/baseveo/baseveo-auth/internal/postgres"
+	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 	"github.com/baseveo/baseveo-go/migrate"
 )
 
@@ -151,10 +152,14 @@ func TestFullAccountFlowAgainstPostgres(t *testing.T) {
 	store := newStore(t)
 	random := rand.NewChaCha8([32]byte{1})
 	clock := func() time.Time { return now }
+	signingKey, err := basetoken.GenerateKey(rand.NewChaCha8([32]byte{9}))
+	require.NoError(t, err)
+	accessTokens, err := accesstoken.NewIssuer(signingKey, nil, "test", time.Hour, clock)
+	require.NoError(t, err)
 	service, err := account.NewService(account.Dependencies{
 		Store:                store,
 		PasswordHasher:       password.NewHasher(password.Parameters{Memory: 64, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32}, random, 4),
-		AccessTokens:         accesstoken.NewIssuer([]byte("test-secret-of-at-least-thirty-two-bytes"), "test", time.Hour, clock),
+		AccessTokens:         accessTokens,
 		RefreshTokenLifetime: time.Hour,
 		Now:                  clock,
 		Random:               random,

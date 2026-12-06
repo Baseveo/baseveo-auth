@@ -1,5 +1,6 @@
 // Package accesstoken issues and verifies the short-lived JWTs that the other Baseveo
-// services trust to identify the caller.
+// services trust to identify the caller. The signature itself lives in baseveo-go, shared
+// with the services that verify tokens.
 package accesstoken
 
 import (
@@ -8,11 +9,13 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
 
 const (
 	// Audience marks tokens issued to signed-in users, as opposed to service keys.
-	Audience = "authenticated"
+	Audience = basetoken.Audience
 	// Role is the Postgres role that rest and storage switch to for signed-in users.
 	Role = "authenticated"
 )
@@ -41,17 +44,42 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
-// Issuer signs and verifies access tokens with a secret shared by every Baseveo service.
+// Issuer signs access tokens with the hybrid key of decision 0015 and verifies them against
+// every accepted public key.
 type Issuer struct {
-	secret   []byte
-	issuer   string
-	lifetime time.Duration
-	now      func() time.Time
+	key        *basetoken.PrivateKey
+	publicKeys []*basetoken.PublicKey
+	verifier   *basetoken.Verifier
+	issuer     string
+	lifetime   time.Duration
+	now        func() time.Time
 }
 
-// NewIssuer returns an issuer whose tokens last for lifetime. now is time.Now in production.
-func NewIssuer(secret []byte, issuer string, lifetime time.Duration, now func() time.Time) *Issuer {
-	return &Issuer{secret: secret, issuer: issuer, lifetime: lifetime, now: now}
+// NewIssuer returns an issuer that signs with key and whose tokens last for lifetime. otherKeys
+// are public keys still accepted, such as the previous key during a rotation; listing the
+// signing key's own public key there too is harmless. now is time.Now in production.
+func NewIssuer(key *basetoken.PrivateKey, otherKeys []*basetoken.PublicKey, issuer string, lifetime time.Duration, now func() time.Time) (*Issuer, error) {
+	publicKeys := []*basetoken.PublicKey{key.Public()}
+	for _, other := range otherKeys {
+		if other.ID() != key.ID() {
+			publicKeys = append(publicKeys, other)
+			continue
+		}
+		// The same ID with other material would let tokens of an unknown key pass for ours.
+		if other.Encode() != key.Public().Encode() {
+			return nil, fmt.Errorf("%w: a public key uses the signing key's ID %q", basetoken.ErrInvalidKey, key.ID())
+		}
+	}
+	verifier, err := basetoken.NewVerifier(publicKeys, issuer, now)
+	if err != nil {
+		return nil, fmt.Errorf("create access token verifier: %w", err)
+	}
+	return &Issuer{key: key, publicKeys: publicKeys, verifier: verifier, issuer: issuer, lifetime: lifetime, now: now}, nil
+}
+
+// PublicKeys returns the accepted public keys, the signing key's first.
+func (issuer *Issuer) PublicKeys() []*basetoken.PublicKey {
+	return issuer.publicKeys
 }
 
 // Issue signs a new access token for subject.
@@ -73,30 +101,22 @@ func (issuer *Issuer) Issue(subject Subject) (Token, error) {
 		},
 	}
 
-	value, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(issuer.secret)
+	value, err := basetoken.Sign(claims, issuer.key)
 	if err != nil {
-		return Token{}, fmt.Errorf("sign access token: %w", err)
+		return Token{}, err
 	}
 	return Token{Value: value, ExpiresAt: expiresAt}, nil
 }
 
-// Verify checks the token's signature, algorithm, issuer, audience and expiry, and returns its claims.
+// Verify checks the token's algorithm, key, signatures, issuer, audience, expiry and subject,
+// requires a session, and returns its claims.
 func (issuer *Issuer) Verify(value string) (Claims, error) {
 	var claims Claims
-	_, err := jwt.ParseWithClaims(value, &claims,
-		func(*jwt.Token) (any, error) { return issuer.secret, nil },
-		// Pinning the algorithm blocks "alg: none" and algorithm-confusion attacks.
-		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-		jwt.WithIssuer(issuer.issuer),
-		jwt.WithAudience(Audience),
-		jwt.WithExpirationRequired(),
-		jwt.WithTimeFunc(issuer.now),
-	)
-	if err != nil {
+	if err := issuer.verifier.Verify(value, &claims); err != nil {
 		return Claims{}, fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	}
-	if claims.Subject == "" || claims.SessionID == "" {
-		return Claims{}, fmt.Errorf("%w: missing subject or session", ErrInvalidToken)
+	if claims.SessionID == "" {
+		return Claims{}, fmt.Errorf("%w: missing session", ErrInvalidToken)
 	}
 	return claims, nil
 }

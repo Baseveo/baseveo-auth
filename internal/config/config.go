@@ -12,17 +12,18 @@ import (
 
 	"github.com/baseveo/baseveo-auth/internal/mail"
 	"github.com/baseveo/baseveo-auth/internal/oauth"
+	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 	"github.com/baseveo/baseveo-go/gatewayauth"
 )
-
-// minimumSecretBytes matches the HS256 output size: a shorter secret weakens the signature.
-const minimumSecretBytes = 32
 
 // Config holds the auth service settings.
 type Config struct {
 	Port        string
 	DatabaseURL string
-	JWTSecret   []byte
+	// SigningKey signs access tokens (decision 0015); only this service holds it.
+	SigningKey *basetoken.PrivateKey
+	// OtherPublicKeys are still accepted, such as the previous key during a rotation.
+	OtherPublicKeys []*basetoken.PublicKey
 	// GatewaySecret is what the gateway sends to show that a request comes from it.
 	GatewaySecret        string
 	JWTIssuer            string
@@ -65,9 +66,16 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		problems = append(problems, errors.New("DATABASE_URL is required"))
 	}
 
-	secret := valueOr(lookup, "JWT_SECRET", "")
-	if len(secret) < minimumSecretBytes {
-		problems = append(problems, fmt.Errorf("JWT_SECRET must be at least %d bytes", minimumSecretBytes))
+	signingKey, err := basetoken.ParsePrivateKey(valueOr(lookup, "JWT_SIGNING_KEY", ""))
+	if err != nil {
+		problems = append(problems, fmt.Errorf("JWT_SIGNING_KEY: %w (generate one with: auth generate-signing-key)", err))
+	}
+	var otherPublicKeys []*basetoken.PublicKey
+	if encoded := valueOr(lookup, "JWT_PUBLIC_KEYS", ""); encoded != "" {
+		otherPublicKeys, err = basetoken.ParsePublicKeys(encoded)
+		if err != nil {
+			problems = append(problems, fmt.Errorf("JWT_PUBLIC_KEYS: %w", err))
+		}
 	}
 
 	gatewaySecret := valueOr(lookup, "GATEWAY_SECRET", "")
@@ -107,7 +115,8 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	return Config{
 		Port:                   valueOr(lookup, "PORT", "8001"),
 		DatabaseURL:            databaseURL,
-		JWTSecret:              []byte(secret),
+		SigningKey:             signingKey,
+		OtherPublicKeys:        otherPublicKeys,
 		GatewaySecret:          gatewaySecret,
 		JWTIssuer:              valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
 		AccessTokenLifetime:    accessTokenLifetime,

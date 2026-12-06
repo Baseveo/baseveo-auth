@@ -18,10 +18,10 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/account"
 	"github.com/baseveo/baseveo-auth/internal/mail"
 	"github.com/baseveo/baseveo-auth/internal/password"
+	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
 
 const (
-	testSecret               = "test-secret-of-at-least-thirty-two-bytes"
 	testIssuer               = "baseveo-auth-test"
 	testAccessTokenLifetime  = 15 * time.Minute
 	testRefreshTokenLifetime = 24 * time.Hour
@@ -93,7 +93,11 @@ func newFixtureWith(t *testing.T, mode emailMode, configure func(*account.Depend
 	t.Helper()
 	clock := &testClock{current: time.Date(2026, time.December, 4, 10, 0, 0, 0, time.UTC)}
 	random := rand.NewChaCha8([32]byte{1})
-	accessTokens := accesstoken.NewIssuer([]byte(testSecret), testIssuer, testAccessTokenLifetime, clock.Now)
+	// A random source of its own, so that drawing the key does not shift the values tests expect.
+	signingKey, err := basetoken.GenerateKey(rand.NewChaCha8([32]byte{9}))
+	require.NoError(t, err)
+	accessTokens, err := accesstoken.NewIssuer(signingKey, nil, testIssuer, testAccessTokenLifetime, clock.Now)
+	require.NoError(t, err)
 
 	store := newMemoryStore()
 	mailer := &recordingMailer{}
