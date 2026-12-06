@@ -136,8 +136,11 @@ func (sender *SMTPSender) deliver(client *smtp.Client, recipient string, content
 	return nil
 }
 
+// tlsConfig requires TLS 1.3 (decision 0015). CurvePreferences stays empty on purpose: Go's
+// default already prefers the hybrid post-quantum key exchanges, and listing groups would only
+// remove some of them.
 func (sender *SMTPSender) tlsConfig() *tls.Config {
-	return &tls.Config{ServerName: sender.settings.Host, MinVersion: tls.VersionTLS12}
+	return &tls.Config{ServerName: sender.settings.Host, MinVersion: tls.VersionTLS13}
 }
 
 // compose builds the RFC 5322 message: headers, then the body in quoted-printable UTF-8.

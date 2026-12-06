@@ -134,7 +134,7 @@ func run() error {
 
 // oauthProviders builds the configured OAuth providers, which share one HTTP client.
 func oauthProviders(credentials map[string]oauth.Credentials) map[string]account.OAuthProvider {
-	client := &http.Client{Timeout: oauthTimeout}
+	client := oauth.NewHTTPClient(oauthTimeout)
 	providers := map[string]account.OAuthProvider{}
 	if google, found := credentials["google"]; found {
 		providers["google"] = oauth.NewGoogle(google, oauth.GoogleEndpoints, client)

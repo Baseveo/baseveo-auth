@@ -5,6 +5,7 @@ package oauth
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,10 +14,20 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // maximumResponseBytes caps what is read from a provider: profiles and tokens are small.
 const maximumResponseBytes = 1 << 20
+
+// NewHTTPClient returns the client the providers share. It requires TLS 1.3 (decision 0015);
+// the key exchanges are left to Go's default, which already prefers the hybrid post-quantum ones.
+func NewHTTPClient(timeout time.Duration) *http.Client {
+	// A clone keeps the default transport's proxy, connection pooling and dial timeouts.
+	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // always an *http.Transport unless a program replaces it, which this one does not
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13}
+	return &http.Client{Timeout: timeout, Transport: transport}
+}
 
 // Profile is what a provider says about the account that signed in.
 type Profile struct {
