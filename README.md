@@ -1,8 +1,8 @@
 # baseveo-auth
 
-Authentification de Baseveo : inscription et connexion par email et mot de passe, confirmation d'adresse et réinitialisation du mot de passe par email, sessions, émission et rafraîchissement des JWT, administration des utilisateurs.
+Authentification de Baseveo : inscription et connexion par email et mot de passe, connexion sans mot de passe par lien ou code reçu par email, confirmation d'adresse et réinitialisation du mot de passe par email, sessions, émission et rafraîchissement des JWT, administration des utilisateurs.
 
-Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`. Choix de sécurité : `baseveo-docs/decisions/0002-jetons-et-mots-de-passe.md` et `0012-emails-confirmation-et-reinitialisation.md`.
+Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`. Choix de sécurité : `baseveo-docs/decisions/0002-jetons-et-mots-de-passe.md` `0012-emails-confirmation-et-reinitialisation.md` et `0013-magic-links-et-codes.md`.
 
 ## API
 
@@ -16,9 +16,10 @@ Les routes n'ont pas de préfixe : le gateway publie le service sous `/auth/v1` 
 | `GET /user` | en-tête `Authorization: Bearer <access_token>` | 200 et l'utilisateur |
 | `PUT /user` | en-tête `Authorization: Bearer <access_token>`, `{"password"}` | 200 et l'utilisateur ; ses autres sessions sont révoquées |
 | `POST /logout` | en-tête `Authorization: Bearer <access_token>` | 204 |
-| `POST /verify` | `{"type": "signup" ou "recovery", "token"}` | 200 et une session |
+| `POST /verify` | `{"type", "token"}` ou `{"type", "email", "code"}` ; `type` vaut `signup`, `recovery` ou `magiclink` | 200 et une session |
 | `POST /resend` | `{"email"}` | 202, qu'un email parte ou non |
 | `POST /recover` | `{"email"}` | 202, qu'un email parte ou non |
+| `POST /otp` | `{"email", "create_user"}` ; `create_user` vaut `true` par défaut | 202, qu'un email parte ou non |
 | `GET /admin/users?page=1&per_page=50&email=` | clé `service_role` | 200 et `{"users", "total"}` |
 | `POST /admin/users` | clé `service_role`, `{"email", "password"}` | 201 et l'utilisateur, sans session |
 | `DELETE /admin/users/{id}` | clé `service_role` | 204 |
@@ -30,11 +31,15 @@ Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expire
 
 ## Emails
 
-Quand `SMTP_HOST` est défini, l'inscription envoie un lien de confirmation et `POST /recover` un lien de réinitialisation. Sans lui, `POST /resend` et `POST /recover` répondent 503 `email_disabled`.
+Quand `SMTP_HOST` est défini, l'inscription envoie un email de confirmation, `POST /recover` un email de réinitialisation et `POST /otp` un email de connexion. Sans lui, `POST /resend`, `POST /recover` et `POST /otp` répondent 503 `email_disabled`.
 
-Chaque lien ouvre `SITE_URL` avec les paramètres `type` (`signup` ou `recovery`) et `token`. La page de l'application appelle aussitôt `POST /verify` avec ces deux valeurs, retire le jeton de l'URL et garde la session reçue. Pour une réinitialisation, elle demande ensuite le nouveau mot de passe et l'envoie à `PUT /user`.
+Chaque email porte un lien et un code de 6 chiffres. Le lien ouvre `SITE_URL` avec les paramètres `type` (`signup`, `recovery` ou `magiclink`) et `token` ; la page de l'application appelle aussitôt `POST /verify` avec ces deux valeurs, retire le jeton de l'URL et garde la session reçue. Le code sert quand le lien s'ouvrirait ailleurs, par exemple dans une application mobile : elle l'envoie à `POST /verify` avec le type et l'adresse. Pour une réinitialisation, l'application demande ensuite le nouveau mot de passe et l'envoie à `PUT /user`.
 
-Un lien ne sert qu'une fois ; il expire au bout de 24 h (confirmation) ou 1 h (réinitialisation), et en demander un nouveau invalide le précédent. Un compte reçoit au plus un email par minute et par usage. Utiliser un lien confirme l'adresse.
+Le lien et le code d'un même email ne servent qu'une fois, à eux deux ; ils expirent au bout de 24 h (confirmation) ou 1 h (réinitialisation, connexion), et en demander de nouveaux invalide les précédents. Un code ne marche plus après 5 essais faux. Un compte reçoit au plus un email par minute et par usage. Utiliser un lien ou un code confirme l'adresse.
+
+`POST /otp` crée un compte sans mot de passe pour une adresse inconnue, sauf avec `"create_user": false`. La connexion par mot de passe d'un tel compte échoue comme un mot de passe faux ; l'utilisateur peut en choisir un par `PUT /user`.
+
+Quand un compte encore non confirmé est confirmé par un email de connexion ou de réinitialisation, et non par son email d'inscription, son mot de passe est effacé et ses sessions sont révoquées : quelqu'un qui aurait inscrit l'adresse d'un autre perd ainsi l'accès.
 
 Avec `EMAIL_CONFIRMATION_REQUIRED=true`, l'inscription ne renvoie pas de session et la connexion par mot de passe d'un compte non confirmé répond `email_not_confirmed`. L'inscription répond alors 202 même pour une adresse déjà prise, pour ne pas révéler les comptes. Les comptes créés par `POST /admin/users` sont confirmés d'office.
 
@@ -81,8 +86,8 @@ docker stop baseveo-auth-test-db
 
 ## Pas encore fait
 
-- Magic links, codes à usage unique, OAuth, MFA.
-- Changement d'adresse email, modèles d'email personnalisables, nettoyage des jetons expirés.
+- OAuth, MFA.
+- Changement d'adresse email, modèles d'email personnalisables, nettoyage des jetons expirés et des comptes jamais confirmés.
 - Limitation de débit : prévue dans le gateway. Sans lui, la connexion par mot de passe est exposée au bruteforce.
 - Sans confirmation obligatoire, `POST /signup` répond encore 409 quand l'email existe déjà, ce qui révèle les comptes existants.
 

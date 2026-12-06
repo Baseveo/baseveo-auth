@@ -400,3 +400,87 @@ func newStoreAtFirstMigration(t *testing.T, pool *pgxpool.Pool) *postgres.Store 
 	require.NoError(t, err)
 	return postgres.NewStore(pool)
 }
+
+func saveTokenWithCode(t *testing.T, store *postgres.Store, userID, code string) {
+	t.Helper()
+	tokenSum := sha256.Sum256([]byte("link of " + code))
+	codeSum := sha256.Sum256([]byte(code))
+	err := store.SaveOneTimeToken(t.Context(), account.NewOneTimeToken{
+		Hash: tokenSum[:], CodeHash: codeSum[:], UserID: userID, Purpose: account.PurposeMagicLink, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+	}, now.Add(-time.Minute))
+	require.NoError(t, err)
+}
+
+func codeHash(code string) []byte {
+	sum := sha256.Sum256([]byte(code))
+	return sum[:]
+}
+
+func TestUsersCanHaveNoPassword(t *testing.T) {
+	store := newStore(t)
+	user, err := store.CreateUser(t.Context(), account.NewUser{Email: "bob@example.com", CreatedAt: now})
+	require.NoError(t, err)
+
+	found, findErr := store.FindUserByEmail(t.Context(), "bob@example.com")
+
+	require.NoError(t, findErr)
+	assert.Equal(t, user.ID, found.ID)
+	assert.Empty(t, found.PasswordHash)
+}
+
+func TestUpdatePasswordWithAnEmptyHashRemovesThePassword(t *testing.T) {
+	store := newStore(t)
+	createUserWithSession(t, store)
+	found, err := store.FindUserByEmail(t.Context(), "alice@example.com")
+	require.NoError(t, err)
+
+	require.NoError(t, store.UpdatePassword(t.Context(), found.ID, "", now))
+
+	updated, err := store.FindUserByEmail(t.Context(), "alice@example.com")
+	require.NoError(t, err)
+	assert.Empty(t, updated.PasswordHash)
+}
+
+func TestOneTimeCodeWorksOnceWithTheRightCode(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	saveTokenWithCode(t, store, user.ID, "123456")
+
+	firstErr := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
+	secondErr := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
+
+	require.NoError(t, firstErr)
+	require.ErrorIs(t, secondErr, account.ErrInvalidLink)
+}
+
+func TestOneTimeCodeStopsWorkingAfterTheMaximumOfWrongAttempts(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	saveTokenWithCode(t, store, user.ID, "123456")
+	for range 5 {
+		err := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("000000"), now, 5)
+		require.ErrorIs(t, err, account.ErrInvalidLink)
+	}
+
+	err := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
+
+	require.ErrorIs(t, err, account.ErrInvalidLink)
+}
+
+func TestRevokeAllSessionsEndsEverySessionOfTheUser(t *testing.T) {
+	store := newStore(t)
+	user, firstSessionID := createUserWithSession(t, store)
+	secondSessionID, err := store.StartSession(t.Context(), user.ID, now)
+	require.NoError(t, err)
+	firstHash := saveRefreshToken(t, store, firstSessionID, "first")
+	secondHash := saveRefreshToken(t, store, secondSessionID, "second")
+
+	require.NoError(t, store.RevokeAllSessions(t.Context(), user.ID, now))
+
+	first, err := store.UseRefreshToken(t.Context(), firstHash, now)
+	require.NoError(t, err)
+	second, err := store.UseRefreshToken(t.Context(), secondHash, now)
+	require.NoError(t, err)
+	assert.True(t, first.SessionRevoked)
+	assert.True(t, second.SessionRevoked)
+}

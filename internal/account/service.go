@@ -175,14 +175,15 @@ func (service *Service) SignInWithPassword(ctx context.Context, email, password 
 	}
 
 	storedUser, err := service.dependencies.Store.FindUserByEmail(ctx, normalizedEmail)
-	if errors.Is(err, ErrUserNotFound) {
+	if err != nil && !errors.Is(err, ErrUserNotFound) {
+		return SignedIn{}, fmt.Errorf("find user: %w", err)
+	}
+	// An unknown email and an account without a password fail like a wrong password, and as slowly.
+	if errors.Is(err, ErrUserNotFound) || storedUser.PasswordHash == "" {
 		if _, verifyErr := service.dependencies.PasswordHasher.Verify(password, service.decoyPasswordHash); verifyErr != nil {
 			return SignedIn{}, fmt.Errorf("verify decoy password: %w", verifyErr)
 		}
 		return SignedIn{}, ErrInvalidCredentials
-	}
-	if err != nil {
-		return SignedIn{}, fmt.Errorf("find user: %w", err)
 	}
 
 	matches, err := service.dependencies.PasswordHasher.Verify(password, storedUser.PasswordHash)

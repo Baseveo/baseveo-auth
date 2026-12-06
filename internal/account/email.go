@@ -2,8 +2,10 @@ package account
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"math/big"
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/mail"
@@ -12,14 +14,23 @@ import (
 const (
 	emailConfirmationLifetime = 24 * time.Hour
 	passwordRecoveryLifetime  = time.Hour
-	// minimumEmailInterval keeps anyone from flooding a mailbox by asking for links in a loop.
+	magicLinkLifetime         = time.Hour
+	// minimumEmailInterval keeps anyone from flooding a mailbox by asking for links in a loop,
+	// and bounds how fast codes can be guessed.
 	minimumEmailInterval = time.Minute
+	// maximumCodeAttempts wrong codes make a code unusable: six digits are few enough to guess.
+	maximumCodeAttempts = 5
+	codeDigits          = 6
 )
+
+// codeValues is the number of distinct six-digit codes.
+var codeValues = big.NewInt(1_000_000)
 
 // linkTypes are the values of the type parameter in email links and in POST /verify.
 var linkTypes = map[string]Purpose{
-	"signup":   PurposeEmailConfirmation,
-	"recovery": PurposePasswordRecovery,
+	"signup":    PurposeEmailConfirmation,
+	"recovery":  PurposePasswordRecovery,
+	"magiclink": PurposeMagicLink,
 }
 
 // PurposeForLinkType returns the purpose a link type stands for, or false for an unknown type.
@@ -28,8 +39,7 @@ func PurposeForLinkType(linkType string) (Purpose, bool) {
 	return purpose, found
 }
 
-// Verify uses a link sent by email and signs its user in. Either link proves access to the
-// mailbox, so both confirm the address.
+// Verify uses the token of a link sent by email and signs its user in.
 func (service *Service) Verify(ctx context.Context, purpose Purpose, token string) (SignedIn, error) {
 	now := service.dependencies.Now()
 	userID, err := service.dependencies.Store.UseOneTimeToken(ctx, hashToken(token), purpose, now)
@@ -39,15 +49,112 @@ func (service *Service) Verify(ctx context.Context, purpose Purpose, token strin
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("use link token: %w", err)
 	}
+	return service.completeVerification(ctx, userID, purpose, now)
+}
 
-	if err := service.dependencies.Store.ConfirmEmail(ctx, userID, now); err != nil {
-		return SignedIn{}, fmt.Errorf("confirm email: %w", err)
+// VerifyCode uses the six-digit code of an email sent to this address and signs its user in.
+// An unknown address gives the same error as a wrong code.
+func (service *Service) VerifyCode(ctx context.Context, purpose Purpose, email, code string) (SignedIn, error) {
+	normalizedEmail, err := normalizeEmail(email)
+	if err != nil || len(code) != codeDigits {
+		return SignedIn{}, ErrInvalidLink
 	}
+	storedUser, err := service.dependencies.Store.FindUserByEmail(ctx, normalizedEmail)
+	if errors.Is(err, ErrUserNotFound) {
+		return SignedIn{}, ErrInvalidLink
+	}
+	if err != nil {
+		return SignedIn{}, fmt.Errorf("find user: %w", err)
+	}
+
+	now := service.dependencies.Now()
+	err = service.dependencies.Store.UseOneTimeCode(ctx, storedUser.ID, purpose, hashToken(code), now, maximumCodeAttempts)
+	if errors.Is(err, ErrInvalidLink) {
+		return SignedIn{}, ErrInvalidLink
+	}
+	if err != nil {
+		return SignedIn{}, fmt.Errorf("use code: %w", err)
+	}
+	return service.completeVerification(ctx, storedUser.ID, purpose, now)
+}
+
+// completeVerification confirms the address, since the link or code proves access to the
+// mailbox, and opens a session.
+//
+// An unconfirmed account may have been created by someone else with this address and a password
+// they know. Unless it is being confirmed by the link sent at its own sign-up, its password is
+// removed and its sessions are ended first, so that only the mailbox owner keeps access.
+func (service *Service) completeVerification(ctx context.Context, userID string, purpose Purpose, now time.Time) (SignedIn, error) {
 	user, err := service.dependencies.Store.FindUserByID(ctx, userID)
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("find user: %w", err)
 	}
+
+	if user.EmailConfirmedAt.IsZero() && purpose != PurposeEmailConfirmation {
+		if err := service.dependencies.Store.UpdatePassword(ctx, userID, "", now); err != nil {
+			return SignedIn{}, fmt.Errorf("remove password of unconfirmed account: %w", err)
+		}
+		if err := service.dependencies.Store.RevokeAllSessions(ctx, userID, now); err != nil {
+			return SignedIn{}, fmt.Errorf("revoke sessions of unconfirmed account: %w", err)
+		}
+	}
+
+	if err := service.dependencies.Store.ConfirmEmail(ctx, userID, now); err != nil {
+		return SignedIn{}, fmt.Errorf("confirm email: %w", err)
+	}
+	if user.EmailConfirmedAt.IsZero() {
+		user.EmailConfirmedAt = now
+	}
 	return service.openSession(ctx, user)
+}
+
+// RequestMagicLink emails a sign-in link and code. With createUser, an unknown address gets a
+// new account without a password; without it, an unknown address gets nothing. It returns nil
+// either way, so that callers learn nothing about which accounts exist.
+func (service *Service) RequestMagicLink(ctx context.Context, email string, createUser bool) error {
+	if service.dependencies.Mailer == nil {
+		return ErrEmailDisabled
+	}
+	normalizedEmail, err := normalizeEmail(email)
+	if err != nil {
+		return err
+	}
+
+	storedUser, err := service.dependencies.Store.FindUserByEmail(ctx, normalizedEmail)
+	switch {
+	case errors.Is(err, ErrUserNotFound) && !createUser:
+		return nil
+	case errors.Is(err, ErrUserNotFound):
+		user, err := service.createPasswordlessUser(ctx, normalizedEmail)
+		if err != nil {
+			return err
+		}
+		return service.sendLink(ctx, user, PurposeMagicLink)
+	case err != nil:
+		return fmt.Errorf("find user: %w", err)
+	default:
+		return service.sendLink(ctx, storedUser.User, PurposeMagicLink)
+	}
+}
+
+// createPasswordlessUser registers an unconfirmed user without a password. When a concurrent
+// request registered the same address first, it returns that user.
+func (service *Service) createPasswordlessUser(ctx context.Context, normalizedEmail string) (User, error) {
+	user, err := service.dependencies.Store.CreateUser(ctx, NewUser{
+		Email:     normalizedEmail,
+		CreatedAt: service.dependencies.Now(),
+	})
+	if errors.Is(err, ErrEmailTaken) {
+		storedUser, findErr := service.dependencies.Store.FindUserByEmail(ctx, normalizedEmail)
+		if findErr != nil {
+			return User{}, fmt.Errorf("find user registered concurrently: %w", findErr)
+		}
+		return storedUser.User, nil
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("create user: %w", err)
+	}
+	return user, nil
 }
 
 // ResendConfirmation sends a new confirmation link. It returns nil whether or not the address
@@ -128,7 +235,7 @@ func (service *Service) resendToExistingUser(ctx context.Context, email string) 
 	return service.sendLink(ctx, storedUser.User, PurposeEmailConfirmation)
 }
 
-// sendLink stores a new one-time token for the user and emails them the link that carries it.
+// sendLink stores a new one-time token and code for the user and emails them both.
 // A link sent less than a minute ago means no new email; the caller still reports success, so
 // that the answer does not depend on what was asked before.
 func (service *Service) sendLink(ctx context.Context, user User, purpose Purpose) error {
@@ -136,18 +243,19 @@ func (service *Service) sendLink(ctx context.Context, user User, purpose Purpose
 	if err != nil {
 		return fmt.Errorf("generate link token: %w", err)
 	}
+	code, err := service.randomCode()
+	if err != nil {
+		return fmt.Errorf("generate code: %w", err)
+	}
 
 	now := service.dependencies.Now()
-	lifetime := emailConfirmationLifetime
-	if purpose == PurposePasswordRecovery {
-		lifetime = passwordRecoveryLifetime
-	}
 	err = service.dependencies.Store.SaveOneTimeToken(ctx, NewOneTimeToken{
 		Hash:      hashToken(token),
+		CodeHash:  hashToken(code),
 		UserID:    user.ID,
 		Purpose:   purpose,
 		CreatedAt: now,
-		ExpiresAt: now.Add(lifetime),
+		ExpiresAt: now.Add(linkLifetime(purpose)),
 	}, now.Add(-minimumEmailInterval))
 	if errors.Is(err, ErrTooManyEmails) {
 		return nil
@@ -156,13 +264,33 @@ func (service *Service) sendLink(ctx context.Context, user User, purpose Purpose
 		return fmt.Errorf("save link token: %w", err)
 	}
 
-	if err := service.dependencies.Mailer.Send(ctx, service.linkEmail(user.Email, purpose, token)); err != nil {
+	if err := service.dependencies.Mailer.Send(ctx, service.linkEmail(user.Email, purpose, token, code)); err != nil {
 		return fmt.Errorf("send link: %w", err)
 	}
 	return nil
 }
 
-func (service *Service) linkEmail(recipient string, purpose Purpose, token string) mail.Message {
+// randomCode draws a uniform six-digit code, leading zeros included.
+func (service *Service) randomCode() (string, error) {
+	value, err := rand.Int(service.dependencies.Random, codeValues)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%0*d", codeDigits, value), nil
+}
+
+func linkLifetime(purpose Purpose) time.Duration {
+	switch purpose {
+	case PurposePasswordRecovery:
+		return passwordRecoveryLifetime
+	case PurposeMagicLink:
+		return magicLinkLifetime
+	default:
+		return emailConfirmationLifetime
+	}
+}
+
+func (service *Service) linkEmail(recipient string, purpose Purpose, token, code string) mail.Message {
 	link := *service.dependencies.SiteURL
 	query := link.Query()
 	for linkType, linkPurpose := range linkTypes {
@@ -172,21 +300,32 @@ func (service *Service) linkEmail(recipient string, purpose Purpose, token strin
 	}
 	query.Set("token", token)
 	link.RawQuery = query.Encode()
+	linkAndCode := link.String() + "\n\nOr enter this code: " + code + "\n\n"
 
-	if purpose == PurposePasswordRecovery {
+	switch purpose {
+	case PurposePasswordRecovery:
 		return mail.Message{
 			To:      recipient,
 			Subject: "Reset your password",
 			Body: "Someone asked to reset the password of your account. To choose a new password, open this link:\n\n" +
-				link.String() + "\n\nThe link works once and expires in 1 hour. " +
+				linkAndCode + "The link and the code work once and expire in 1 hour. " +
 				"If you did not ask for it, ignore this email: your password stays the same.\n",
 		}
-	}
-	return mail.Message{
-		To:      recipient,
-		Subject: "Confirm your email address",
-		Body: "To confirm your email address, open this link:\n\n" +
-			link.String() + "\n\nThe link works once and expires in 24 hours. " +
-			"If you did not create an account, ignore this email.\n",
+	case PurposeMagicLink:
+		return mail.Message{
+			To:      recipient,
+			Subject: "Your sign-in link",
+			Body: "To sign in, open this link:\n\n" +
+				linkAndCode + "The link and the code work once and expire in 1 hour. " +
+				"If you did not ask to sign in, ignore this email.\n",
+		}
+	default:
+		return mail.Message{
+			To:      recipient,
+			Subject: "Confirm your email address",
+			Body: "To confirm your email address, open this link:\n\n" +
+				linkAndCode + "The link and the code work once and expire in 24 hours. " +
+				"If you did not create an account, ignore this email.\n",
+		}
 	}
 }

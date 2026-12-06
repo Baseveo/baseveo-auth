@@ -36,7 +36,7 @@ func (store *Store) CreateUser(ctx context.Context, newUser account.NewUser) (ac
 		INSERT INTO auth.users (email, password_hash, created_at, updated_at, email_confirmed_at)
 		VALUES ($1, $2, $3, $3, $4)
 		RETURNING id::text`,
-		newUser.Email, newUser.PasswordHash, newUser.CreatedAt, nullableTime(newUser.EmailConfirmedAt),
+		newUser.Email, nullableString(newUser.PasswordHash), newUser.CreatedAt, nullableTime(newUser.EmailConfirmedAt),
 	).Scan(&user.ID)
 
 	var postgresError *pgconn.PgError
@@ -53,6 +53,7 @@ func (store *Store) CreateUser(ctx context.Context, newUser account.NewUser) (ac
 func (store *Store) FindUserByEmail(ctx context.Context, email string) (account.StoredUser, error) {
 	var (
 		user             account.StoredUser
+		passwordHash     *string
 		emailConfirmedAt *time.Time
 	)
 	err := store.pool.QueryRow(ctx, `
@@ -60,7 +61,10 @@ func (store *Store) FindUserByEmail(ctx context.Context, email string) (account.
 		FROM auth.users
 		WHERE email = $1`,
 		email,
-	).Scan(&user.ID, &user.Email, &user.PasswordHash, &user.CreatedAt, &emailConfirmedAt)
+	).Scan(&user.ID, &user.Email, &passwordHash, &user.CreatedAt, &emailConfirmedAt)
+	if passwordHash != nil {
+		user.PasswordHash = *passwordHash
+	}
 	user.EmailConfirmedAt = timeOrZero(emailConfirmedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return account.StoredUser{}, account.ErrUserNotFound
@@ -242,13 +246,13 @@ func (store *Store) RevokeOtherSessions(ctx context.Context, userID, keptSession
 	return nil
 }
 
-// UpdatePassword replaces the password hash, or returns account.ErrUserNotFound.
+// UpdatePassword replaces the password hash, or removes it when empty, or returns account.ErrUserNotFound.
 func (store *Store) UpdatePassword(ctx context.Context, userID, passwordHash string, updatedAt time.Time) error {
 	tag, err := store.pool.Exec(ctx, `
 		UPDATE auth.users
 		SET password_hash = $2, updated_at = $3
 		WHERE id = $1::uuid`,
-		userID, passwordHash, updatedAt,
+		userID, nullableString(passwordHash), updatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("update password: %w", err)
@@ -325,9 +329,9 @@ func saveOneTimeToken(ctx context.Context, transaction pgx.Tx, token account.New
 	}
 
 	_, err = transaction.Exec(ctx, `
-		INSERT INTO auth.one_time_tokens (token_hash, user_id, purpose, created_at, expires_at)
-		VALUES ($1, $2::uuid, $3, $4, $5)`,
-		token.Hash, token.UserID, string(token.Purpose), token.CreatedAt, token.ExpiresAt,
+		INSERT INTO auth.one_time_tokens (token_hash, code_hash, user_id, purpose, created_at, expires_at)
+		VALUES ($1, $2, $3::uuid, $4, $5, $6)`,
+		token.Hash, token.CodeHash, token.UserID, string(token.Purpose), token.CreatedAt, token.ExpiresAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert one-time token: %w", err)
@@ -353,6 +357,57 @@ func (store *Store) UseOneTimeToken(ctx context.Context, hash []byte, purpose ac
 		return "", fmt.Errorf("mark one-time token as used: %w", err)
 	}
 	return userID, nil
+}
+
+// RevokeAllSessions ends every open session of the user.
+func (store *Store) RevokeAllSessions(ctx context.Context, userID string, revokedAt time.Time) error {
+	_, err := store.pool.Exec(ctx, `
+		UPDATE auth.sessions
+		SET revoked_at = $2
+		WHERE user_id = $1::uuid AND revoked_at IS NULL`,
+		userID, revokedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("revoke all sessions: %w", err)
+	}
+	return nil
+}
+
+// UseOneTimeCode uses the code in a single UPDATE, then counts a failed attempt when it did not
+// match, so that concurrent guesses cannot get past the attempt limit together.
+func (store *Store) UseOneTimeCode(ctx context.Context, userID string, purpose account.Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) error {
+	tag, err := store.pool.Exec(ctx, `
+		UPDATE auth.one_time_tokens
+		SET used_at = $4
+		WHERE user_id = $1::uuid AND purpose = $2 AND code_hash = $3
+		  AND used_at IS NULL AND expires_at > $4 AND failed_code_attempts < $5`,
+		userID, string(purpose), codeHash, usedAt, maximumAttempts,
+	)
+	if err != nil {
+		return fmt.Errorf("mark one-time code as used: %w", err)
+	}
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+
+	_, err = store.pool.Exec(ctx, `
+		UPDATE auth.one_time_tokens
+		SET failed_code_attempts = failed_code_attempts + 1
+		WHERE user_id = $1::uuid AND purpose = $2 AND used_at IS NULL AND expires_at > $3`,
+		userID, string(purpose), usedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("count failed code attempt: %w", err)
+	}
+	return account.ErrInvalidLink
+}
+
+// nullableString stores the empty string as NULL.
+func nullableString(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 // nullableTime stores the zero time as NULL.

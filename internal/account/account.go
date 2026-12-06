@@ -32,6 +32,7 @@ type Purpose string
 const (
 	PurposeEmailConfirmation Purpose = "email_confirmation"
 	PurposePasswordRecovery  Purpose = "password_recovery"
+	PurposeMagicLink         Purpose = "magic_link"
 )
 
 // Errors a Store returns when using a refresh token.
@@ -53,12 +54,14 @@ type User struct {
 // StoredUser is a user together with the hash needed to check their password.
 type StoredUser struct {
 	User
+	// PasswordHash is empty for a user who signs in only with email links.
 	PasswordHash string
 }
 
 // NewUser holds what is needed to register a user. Email is already normalised.
 type NewUser struct {
-	Email        string
+	Email string
+	// PasswordHash is empty for a user who signs in only with email links.
 	PasswordHash string
 	CreatedAt    time.Time
 	// EmailConfirmedAt is the zero time for a user who still has to confirm their address.
@@ -67,7 +70,9 @@ type NewUser struct {
 
 // NewOneTimeToken is what the store keeps for a link sent by email: its hash, never the token itself.
 type NewOneTimeToken struct {
-	Hash      []byte
+	Hash []byte
+	// CodeHash is the hash of the six-digit code sent in the same email as the link.
+	CodeHash  []byte
 	UserID    string
 	Purpose   Purpose
 	CreatedAt time.Time
@@ -128,7 +133,10 @@ type Store interface {
 	RevokeSession(ctx context.Context, sessionID string, revokedAt time.Time) error
 	// RevokeOtherSessions ends every session of the user except keptSessionID.
 	RevokeOtherSessions(ctx context.Context, userID, keptSessionID string, revokedAt time.Time) error
-	// UpdatePassword replaces the user's password hash, or returns ErrUserNotFound.
+	// RevokeAllSessions ends every session of the user.
+	RevokeAllSessions(ctx context.Context, userID string, revokedAt time.Time) error
+	// UpdatePassword replaces the user's password hash, or returns ErrUserNotFound. An empty
+	// hash removes the password.
 	UpdatePassword(ctx context.Context, userID, passwordHash string, updatedAt time.Time) error
 	// ConfirmEmail records that the user proved access to their address. Confirming an already
 	// confirmed address keeps its first confirmation time.
@@ -140,4 +148,8 @@ type Store interface {
 	// UseOneTimeToken atomically marks an unused, unexpired token of this purpose as used and
 	// returns its user's ID. Any other token gives ErrInvalidLink.
 	UseOneTimeToken(ctx context.Context, hash []byte, purpose Purpose, usedAt time.Time) (string, error)
+	// UseOneTimeCode atomically marks the user's unused, unexpired token of this purpose as used
+	// when codeHash matches its code and fewer than maximumAttempts wrong codes were tried. Any
+	// other attempt counts as a wrong code and gives ErrInvalidLink.
+	UseOneTimeCode(ctx context.Context, userID string, purpose Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) error
 }

@@ -1,7 +1,6 @@
 package account
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -40,6 +39,7 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("POST /verify", handler.verify)
 	router.HandleFunc("POST /resend", handler.resend)
 	router.HandleFunc("POST /recover", handler.recover)
+	router.HandleFunc("POST /otp", handler.requestMagicLink)
 	handler.registerAdmin(router)
 }
 
@@ -52,13 +52,22 @@ type refreshRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+// verifyRequest carries either the token of an email link, or the address and the code of the email.
 type verifyRequest struct {
 	Type  string `json:"type"`
 	Token string `json:"token"`
+	Email string `json:"email"`
+	Code  string `json:"code"`
 }
 
 type emailRequest struct {
 	Email string `json:"email"`
+}
+
+type magicLinkRequest struct {
+	Email string `json:"email"`
+	// CreateUser defaults to true when absent.
+	CreateUser *bool `json:"create_user"`
 }
 
 type updateUserRequest struct {
@@ -199,11 +208,24 @@ func (handler *Handler) verify(writer http.ResponseWriter, request *http.Request
 	}
 	purpose, known := PurposeForLinkType(body.Type)
 	if !known {
-		writeError(writer, http.StatusBadRequest, "invalid_request", "type must be signup or recovery")
+		writeError(writer, http.StatusBadRequest, "invalid_request", "type must be signup, recovery or magiclink")
 		return
 	}
 
-	signedIn, err := handler.service.Verify(request.Context(), purpose, body.Token)
+	var (
+		signedIn SignedIn
+		err      error
+	)
+	switch {
+	case body.Token != "" && body.Code == "" && body.Email == "":
+		signedIn, err = handler.service.Verify(request.Context(), purpose, body.Token)
+	case body.Token == "" && body.Code != "" && body.Email != "":
+		signedIn, err = handler.service.VerifyCode(request.Context(), purpose, body.Email, body.Code)
+	default:
+		writeError(writer, http.StatusBadRequest, "invalid_request", "send either token, or email and code")
+		return
+	}
+
 	switch {
 	case errors.Is(err, ErrInvalidLink):
 		writeError(writer, http.StatusBadRequest, "invalid_link", ErrInvalidLink.Error())
@@ -215,21 +237,32 @@ func (handler *Handler) verify(writer http.ResponseWriter, request *http.Request
 }
 
 func (handler *Handler) resend(writer http.ResponseWriter, request *http.Request) {
-	handler.sendEmail(writer, request, handler.service.ResendConfirmation)
-}
-
-func (handler *Handler) recover(writer http.ResponseWriter, request *http.Request) {
-	handler.sendEmail(writer, request, handler.service.RequestPasswordRecovery)
-}
-
-// sendEmail answers 202 whether or not an email went out, so the response reveals no account.
-func (handler *Handler) sendEmail(writer http.ResponseWriter, request *http.Request, send func(ctx context.Context, email string) error) {
 	var body emailRequest
 	if !decodeBody(writer, request, &body) {
 		return
 	}
+	writeEmailResult(writer, request, handler.service.ResendConfirmation(request.Context(), body.Email))
+}
 
-	err := send(request.Context(), body.Email)
+func (handler *Handler) recover(writer http.ResponseWriter, request *http.Request) {
+	var body emailRequest
+	if !decodeBody(writer, request, &body) {
+		return
+	}
+	writeEmailResult(writer, request, handler.service.RequestPasswordRecovery(request.Context(), body.Email))
+}
+
+func (handler *Handler) requestMagicLink(writer http.ResponseWriter, request *http.Request) {
+	var body magicLinkRequest
+	if !decodeBody(writer, request, &body) {
+		return
+	}
+	createUser := body.CreateUser == nil || *body.CreateUser
+	writeEmailResult(writer, request, handler.service.RequestMagicLink(request.Context(), body.Email, createUser))
+}
+
+// writeEmailResult answers 202 whether or not an email went out, so the response reveals no account.
+func writeEmailResult(writer http.ResponseWriter, request *http.Request, err error) {
 	switch {
 	case errors.Is(err, ErrEmailDisabled):
 		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())

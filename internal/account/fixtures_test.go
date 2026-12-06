@@ -123,6 +123,15 @@ func (fixture fixture) signUp(t *testing.T, email, password string) (account.Sig
 	return *result.Session, nil
 }
 
+// emailCode returns the six-digit code in an email the service sent.
+func emailCode(t *testing.T, message mail.Message) string {
+	t.Helper()
+	const marker = "Or enter this code: "
+	start := strings.Index(message.Body, marker)
+	require.GreaterOrEqual(t, start, 0, message.Body)
+	return message.Body[start+len(marker) : start+len(marker)+6]
+}
+
 // linkToken returns the type and token of the link in an email the service sent.
 func linkToken(t *testing.T, message mail.Message) (string, string) {
 	t.Helper()
@@ -145,11 +154,13 @@ type memoryStore struct {
 }
 
 type memoryOneTimeToken struct {
-	userID    string
-	purpose   account.Purpose
-	createdAt time.Time
-	expiresAt time.Time
-	used      bool
+	userID             string
+	purpose            account.Purpose
+	codeHash           string
+	createdAt          time.Time
+	expiresAt          time.Time
+	used               bool
+	failedCodeAttempts int
 }
 
 type memorySession struct {
@@ -360,6 +371,7 @@ func (store *memoryStore) SaveOneTimeToken(_ context.Context, token account.NewO
 	store.oneTimeTokens[hex.EncodeToString(token.Hash)] = &memoryOneTimeToken{
 		userID:    token.UserID,
 		purpose:   token.Purpose,
+		codeHash:  hex.EncodeToString(token.CodeHash),
 		createdAt: token.CreatedAt,
 		expiresAt: token.ExpiresAt,
 	}
@@ -375,4 +387,31 @@ func (store *memoryStore) UseOneTimeToken(_ context.Context, hash []byte, purpos
 	}
 	token.used = true
 	return token.userID, nil
+}
+
+func (store *memoryStore) RevokeAllSessions(_ context.Context, userID string, _ time.Time) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	for _, session := range store.sessions {
+		if session.userID == userID {
+			session.revoked = true
+		}
+	}
+	return nil
+}
+
+func (store *memoryStore) UseOneTimeCode(_ context.Context, userID string, purpose account.Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	for _, token := range store.oneTimeTokens {
+		if token.userID != userID || token.purpose != purpose || token.used || !usedAt.Before(token.expiresAt) {
+			continue
+		}
+		if token.codeHash == hex.EncodeToString(codeHash) && token.failedCodeAttempts < maximumAttempts {
+			token.used = true
+			return nil
+		}
+		token.failedCodeAttempts++
+	}
+	return account.ErrInvalidLink
 }
