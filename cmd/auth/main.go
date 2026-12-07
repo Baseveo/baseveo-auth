@@ -24,6 +24,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/password"
 	"github.com/baseveo/baseveo-auth/internal/postgres"
 	"github.com/baseveo/baseveo-go/gatewayauth"
+	"github.com/baseveo/baseveo-go/requestid"
 )
 
 const (
@@ -38,6 +39,10 @@ const (
 )
 
 func main() {
+	// Every log line written with a request's context carries the gateway's request ID. The
+	// default handler cannot be wrapped: it writes through the log package, which SetDefault
+	// sends back to slog.
+	slog.SetDefault(slog.New(requestid.LogHandler(slog.NewTextHandler(os.Stderr, nil))))
 	// "auth generate-signing-key" prints a new JWT_SIGNING_KEY and its JWT_PUBLIC_KEYS: OpenSSL
 	// cannot produce the hybrid keys of decision 0015.
 	if len(os.Args) == 2 && os.Args[1] == "generate-signing-key" {
@@ -122,7 +127,7 @@ func run() error {
 	address := ":" + settings.Port
 	server := &http.Server{
 		Addr:              address,
-		Handler:           router,
+		Handler:           requestid.Middleware(router),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 
