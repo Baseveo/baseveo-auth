@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+
+	"github.com/baseveo/baseveo-go/httperror"
 )
 
 // Identity headers set by the gateway, which removes any value a client sends.
@@ -54,14 +56,14 @@ func (handler *Handler) listUsers(writer http.ResponseWriter, request *http.Requ
 	parameters := request.URL.Query()
 	page, validPage := positiveParameter(parameters.Get("page"), 1)
 	if !validPage {
-		writeResponse(writer, http.StatusBadRequest, errorResponse{
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
 			Error: "invalid_request", Reason: "invalid_integer", Message: "page must be a positive integer", Parameter: "page",
 		})
 		return
 	}
 	perPage, validPerPage := positiveParameter(parameters.Get("per_page"), defaultUsersPerPage)
 	if !validPerPage || perPage > maximumUsersPerPage {
-		writeResponse(writer, http.StatusBadRequest, errorResponse{
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
 			Error: "invalid_request", Reason: "invalid_integer",
 			Message: "per_page must be an integer from 1 to " + strconv.Itoa(maximumUsersPerPage), Parameter: "per_page",
 		})
@@ -86,7 +88,7 @@ func (handler *Handler) listUsers(writer http.ResponseWriter, request *http.Requ
 
 func (handler *Handler) createUser(writer http.ResponseWriter, request *http.Request) {
 	var body createUserRequest
-	if !decodeBody(writer, request, &body) {
+	if !bodyDecoder.Decode(writer, request, &body) {
 		return
 	}
 

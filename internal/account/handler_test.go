@@ -121,6 +121,39 @@ func TestEndpointsReportClientErrors(t *testing.T) {
 	}
 }
 
+func TestEndpointsRejectABodyOverOneMebibyte(t *testing.T) {
+	client := newAPIClient(t)
+	body := `{"email":"` + strings.Repeat("a", 1<<20) + `"}`
+
+	recorder := client.send(http.MethodPost, "/signup", body, "")
+
+	assert.Equal(t, http.StatusRequestEntityTooLarge, recorder.Code)
+	assert.Equal(t, "invalid_request", decode[errorBody](t, recorder).Error)
+}
+
+func TestErrorsAreNeverCached(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		target string
+		body   string
+	}{
+		{name: "unreadable body", method: http.MethodPost, target: "/signup", body: `{"email":`},
+		{name: "unknown route", method: http.MethodGet, target: "/settings"},
+		{name: "method not allowed", method: http.MethodDelete, target: "/signup"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			client := newAPIClient(t)
+
+			recorder := client.send(test.method, test.target, test.body, "")
+
+			assert.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+		})
+	}
+}
+
 func TestSignUpEndpointRejectsATakenEmailWithConflict(t *testing.T) {
 	client := newAPIClient(t)
 	client.signUp()
