@@ -308,6 +308,20 @@ func TestChangingThePasswordRejectsAWeakOne(t *testing.T) {
 	require.ErrorIs(t, err, account.ErrWeakPassword)
 }
 
+func TestANewPasswordMayNotContainTheUsersEmail(t *testing.T) {
+	fixture := newFixture(t)
+	signedUp, err := fixture.signUp(t, aliceEmail, alicePassword)
+	require.NoError(t, err)
+	claims, err := fixture.accessTokens.Verify(signedUp.AccessToken)
+	require.NoError(t, err)
+
+	_, err = fixture.service.ChangePassword(t.Context(), claims.Subject, claims.SessionID, "my password is "+aliceEmail)
+
+	var reasonError *account.ReasonError
+	require.ErrorAs(t, err, &reasonError)
+	assert.Equal(t, account.ReasonPasswordContainsEmail, reasonError.Reason)
+}
+
 func TestUsersCreatedByAnAdministratorCountAsConfirmed(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailConfirmationRequired)
 

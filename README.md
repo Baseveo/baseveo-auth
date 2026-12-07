@@ -44,9 +44,11 @@ Format de la décision 0016 : `{"error", "message"}`, plus des champs facultatif
 | `invalid_request` | `invalid_json`, `unknown_field`, `invalid_field_type`, `body_too_large` (statut 413, au-delà de 1 Mio), `unknown_link_type`, `invalid_field_combination`, `invalid_code_challenge`, `invalid_integer` |
 | `invalid_grant` | `invalid_credentials` (email inconnu ou mot de passe faux, sans distinction), `unknown_refresh_token`, `refresh_token_expired`, `refresh_token_reused` (la session est alors fermée), `session_revoked`, `invalid_auth_code`, `code_verifier_mismatch` |
 | `invalid_link` | `unknown_link` (lien inconnu ou remplacé par un email plus récent), `link_used`, `link_expired`, `invalid_code` (code faux, expiré ou épuisé, ou adresse inconnue, sans distinction) |
-| `weak_password` | `password_too_short`, `password_too_long` |
+| `weak_password` | `password_too_short` (moins de 15 caractères), `password_too_long` (plus de 256 octets), `password_too_common` (dans la liste embarquée des mots de passe fuités), `password_contains_email` (contient l'adresse, ou la partie avant `@` dès 4 caractères) |
 | `invalid_token` | `missing_token`, `invalid_token`, `token_expired` (renouveler la session), `user_not_found` (compte supprimé depuis) |
 | `not_found` | `unknown_route` |
+
+Les règles de mot de passe suivent NIST SP 800-63B : longueur d'abord, pas de règle de composition. La liste des mots de passe courants est embarquée (`internal/password/common_passwords.txt`, environ 11 000 entrées) : aucun mot de passe, ni morceau de son empreinte, ne sort du service. Elle vient de la liste « 1 million » de SecLists (licence MIT, voir `common_passwords.LICENSE`), réduite aux entrées de 15 caractères ou plus, en minuscules ; la comparaison ignore la casse.
 
 Autres valeurs de `error`, sans `reason` : `invalid_email`, `email_taken`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `method_not_allowed` (avec l'en-tête `Allow`), `missing_identity`, `forbidden`, `user_not_found` et `internal_error`.
 

@@ -55,6 +55,8 @@ var (
 
 // Reasons a password breaks the strength rules.
 const (
-	ReasonPasswordTooShort = "password_too_short"
-	ReasonPasswordTooLong  = "password_too_long"
+	ReasonPasswordTooShort      = "password_too_short"
+	ReasonPasswordTooLong       = "password_too_long"
+	ReasonPasswordTooCommon     = "password_too_common"
+	ReasonPasswordContainsEmail = "password_contains_email"
 )

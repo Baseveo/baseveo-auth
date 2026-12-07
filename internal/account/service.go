@@ -137,7 +137,7 @@ func (service *Service) registerUser(ctx context.Context, email, password string
 	if err != nil {
 		return User{}, err
 	}
-	if err := checkPasswordStrength(password); err != nil {
+	if err := checkPasswordStrength(password, normalizedEmail); err != nil {
 		return User{}, err
 	}
 

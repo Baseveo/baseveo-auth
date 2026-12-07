@@ -147,7 +147,11 @@ func TestWeakPasswordsSayWhichRuleTheyBreak(t *testing.T) {
 		expectedReason string
 	}{
 		{name: "too short", password: "short", expectedReason: "password_too_short"},
+		{name: "fourteen characters", password: "abcdefghijklmn", expectedReason: "password_too_short"},
 		{name: "too long", password: string(make([]byte, 300)), expectedReason: "password_too_long"},
+		{name: "common", password: "PasswordPassword", expectedReason: "password_too_common"},
+		{name: "the email address", password: "Alice@Example.com", expectedReason: "password_contains_email"},
+		{name: "the mailbox name", password: "my secret is alice forever", expectedReason: "password_contains_email"},
 	}
 
 	for _, test := range tests {

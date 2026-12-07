@@ -206,7 +206,11 @@ func (service *Service) RequestPasswordRecovery(ctx context.Context, email strin
 // ChangePassword sets a new password for a signed-in user and ends their other sessions: after
 // a stolen account, this is what locks the thief out.
 func (service *Service) ChangePassword(ctx context.Context, userID, sessionID, newPassword string) (User, error) {
-	if err := checkPasswordStrength(newPassword); err != nil {
+	current, err := service.findUser(ctx, userID)
+	if err != nil {
+		return User{}, err
+	}
+	if err := checkPasswordStrength(newPassword, current.Email); err != nil {
 		return User{}, err
 	}
 	passwordHash, err := service.dependencies.PasswordHasher.Hash(newPassword)
