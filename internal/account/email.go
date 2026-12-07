@@ -33,6 +33,9 @@ var linkTypes = map[string]Purpose{
 	"magiclink": PurposeMagicLink,
 }
 
+// linkTypeNames lists the keys of linkTypes in the order error messages present them.
+var linkTypeNames = []string{"signup", "recovery", "magiclink"}
+
 // PurposeForLinkType returns the purpose a link type stands for, or false for an unknown type.
 func PurposeForLinkType(linkType string) (Purpose, bool) {
 	purpose, found := linkTypes[linkType]
@@ -44,7 +47,8 @@ func (service *Service) Verify(ctx context.Context, purpose Purpose, token strin
 	now := service.dependencies.Now()
 	userID, err := service.dependencies.Store.UseOneTimeToken(ctx, hashToken(token), purpose, now)
 	if errors.Is(err, ErrInvalidLink) {
-		return SignedIn{}, ErrInvalidLink
+		// The store says why: unknown, used or expired.
+		return SignedIn{}, err
 	}
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("use link token: %w", err)
@@ -57,11 +61,11 @@ func (service *Service) Verify(ctx context.Context, purpose Purpose, token strin
 func (service *Service) VerifyCode(ctx context.Context, purpose Purpose, email, code string) (SignedIn, error) {
 	normalizedEmail, err := normalizeEmail(email)
 	if err != nil || len(code) != codeDigits {
-		return SignedIn{}, ErrInvalidLink
+		return SignedIn{}, ErrWrongCode
 	}
 	storedUser, err := service.dependencies.Store.FindUserByEmail(ctx, normalizedEmail)
 	if errors.Is(err, ErrUserNotFound) {
-		return SignedIn{}, ErrInvalidLink
+		return SignedIn{}, ErrWrongCode
 	}
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("find user: %w", err)
@@ -70,7 +74,7 @@ func (service *Service) VerifyCode(ctx context.Context, purpose Purpose, email, 
 	now := service.dependencies.Now()
 	err = service.dependencies.Store.UseOneTimeCode(ctx, storedUser.ID, purpose, hashToken(code), now, maximumCodeAttempts)
 	if errors.Is(err, ErrInvalidLink) {
-		return SignedIn{}, ErrInvalidLink
+		return SignedIn{}, ErrWrongCode
 	}
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("use code: %w", err)

@@ -117,7 +117,7 @@ func run() error {
 	api := http.NewServeMux()
 	account.NewHandler(service, accessTokens).Register(api)
 	api.Handle("GET /.well-known/jwks.json", accesstoken.JWKSHandler(accessTokens))
-	router.Handle("/", guard.Wrap(api))
+	router.Handle("/", guard.Wrap(account.WithJSONErrors(api)))
 
 	address := ":" + settings.Port
 	server := &http.Server{

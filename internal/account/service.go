@@ -245,15 +245,18 @@ func (service *Service) Refresh(ctx context.Context, refreshToken string) (Signe
 		if revokeErr := service.dependencies.Store.RevokeSession(ctx, used.SessionID, now); revokeErr != nil {
 			return SignedIn{}, fmt.Errorf("revoke session after refresh token reuse: %w", revokeErr)
 		}
-		return SignedIn{}, ErrInvalidRefreshToken
+		return SignedIn{}, ErrRefreshTokenReplayed
 	case errors.Is(err, ErrRefreshTokenNotFound):
-		return SignedIn{}, ErrInvalidRefreshToken
+		return SignedIn{}, ErrUnknownRefreshToken
 	case err != nil:
 		return SignedIn{}, fmt.Errorf("use refresh token: %w", err)
 	}
 
-	if used.SessionRevoked || !now.Before(used.ExpiresAt) {
-		return SignedIn{}, ErrInvalidRefreshToken
+	if used.SessionRevoked {
+		return SignedIn{}, ErrSessionRevoked
+	}
+	if !now.Before(used.ExpiresAt) {
+		return SignedIn{}, ErrRefreshTokenExpired
 	}
 
 	user, err := service.dependencies.Store.FindUserByID(ctx, used.UserID)

@@ -355,7 +355,8 @@ func saveOneTimeToken(ctx context.Context, transaction pgx.Tx, token account.New
 }
 
 // UseOneTimeToken marks the token as used in a single UPDATE, so that of two concurrent
-// requests with the same link only one can succeed.
+// requests with the same link only one can succeed. Only when that fails does it read the token
+// again, to say why: the answer explains a refusal and never decides one.
 func (store *Store) UseOneTimeToken(ctx context.Context, hash []byte, purpose account.Purpose, usedAt time.Time) (string, error) {
 	var userID string
 	err := store.pool.QueryRow(ctx, `
@@ -366,12 +367,33 @@ func (store *Store) UseOneTimeToken(ctx context.Context, hash []byte, purpose ac
 		hash, string(purpose), usedAt,
 	).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", account.ErrInvalidLink
+		return "", store.whyLinkRefused(ctx, hash, purpose)
 	}
 	if err != nil {
 		return "", fmt.Errorf("mark one-time token as used: %w", err)
 	}
 	return userID, nil
+}
+
+// whyLinkRefused tells a used link from an expired or unknown one.
+func (store *Store) whyLinkRefused(ctx context.Context, hash []byte, purpose account.Purpose) error {
+	var used bool
+	err := store.pool.QueryRow(ctx, `
+		SELECT used_at IS NOT NULL
+		FROM auth.one_time_tokens
+		WHERE token_hash = $1 AND purpose = $2`,
+		hash, string(purpose),
+	).Scan(&used)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return account.ErrUnknownLink
+	case err != nil:
+		return fmt.Errorf("read refused one-time token: %w", err)
+	case used:
+		return account.ErrLinkUsed
+	default:
+		return account.ErrLinkExpired
+	}
 }
 
 // RevokeAllSessions ends every open session of the user.

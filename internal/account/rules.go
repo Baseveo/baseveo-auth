@@ -34,10 +34,16 @@ func normalizeEmail(email string) (string, error) {
 
 func checkPasswordStrength(password string) error {
 	if utf8.RuneCountInString(password) < minimumPasswordLength {
-		return fmt.Errorf("%w: use at least %d characters", ErrWeakPassword, minimumPasswordLength)
+		return &ReasonError{
+			Kind: ErrWeakPassword, Reason: ReasonPasswordTooShort,
+			Message: fmt.Sprintf("%s: use at least %d characters", ErrWeakPassword, minimumPasswordLength),
+		}
 	}
 	if len(password) > maximumPasswordBytes {
-		return fmt.Errorf("%w: use at most %d bytes", ErrWeakPassword, maximumPasswordBytes)
+		return &ReasonError{
+			Kind: ErrWeakPassword, Reason: ReasonPasswordTooLong,
+			Message: fmt.Sprintf("%s: use at most %d bytes", ErrWeakPassword, maximumPasswordBytes),
+		}
 	}
 	return nil
 }

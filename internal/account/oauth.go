@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/oauth"
@@ -58,6 +60,11 @@ const (
 	OAuthEmailNotVerified = "email_not_verified"
 	OAuthServerError      = "server_error"
 )
+
+// OAuthProviderNames lists the configured sign-in providers, in alphabetical order.
+func (service *Service) OAuthProviderNames() []string {
+	return slices.Sorted(maps.Keys(service.dependencies.OAuthProviders))
+}
 
 // StartOAuth checks the application's request, remembers it, and returns the provider URL to
 // send the browser to.
@@ -157,13 +164,13 @@ func (service *Service) FinishOAuth(ctx context.Context, state, code, providerEr
 func (service *Service) ExchangeAuthCode(ctx context.Context, authCode, codeVerifier string) (SignedIn, error) {
 	used, err := service.dependencies.Store.UseAuthCode(ctx, hashToken(authCode), service.dependencies.Now())
 	if errors.Is(err, ErrInvalidAuthCode) {
-		return SignedIn{}, ErrInvalidAuthCode
+		return SignedIn{}, ErrUnknownAuthCode
 	}
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("use authorization code: %w", err)
 	}
 	if subtle.ConstantTimeCompare([]byte(s256(codeVerifier)), []byte(used.CodeChallenge)) != 1 {
-		return SignedIn{}, ErrInvalidAuthCode
+		return SignedIn{}, ErrCodeVerifierMismatch
 	}
 
 	user, err := service.dependencies.Store.FindUserByID(ctx, used.UserID)

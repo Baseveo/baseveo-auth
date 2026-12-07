@@ -33,7 +33,24 @@ Les routes `/admin` servent au Studio et au code serveur. Elles n'acceptent que 
 
 Les access tokens sont signés deux fois, en ML-DSA-65 et en Ed25519, et ne sont valides que si les deux signatures le sont (décision 0015) : `alg` vaut `baseveo-ML-DSA-65-Ed25519` et `kid` nomme la clé. Un jeton pèse environ 5 Ko. Les tiers peuvent vérifier les jetons avec le paquet `accesstoken` de `baseveo-go` et les clés du JWKS, publiées sous le type `AKP` (clé ML-DSA-65 puis Ed25519 dans `pub`).
 
-Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expires_at", "refresh_token", "user"}`, et un utilisateur `{"id", "email", "created_at", "email_confirmed_at"}` (`null` tant que l'adresse n'est pas confirmée). Les erreurs valent `{"error", "message"}`, avec pour `error` : `invalid_request`, `invalid_email`, `weak_password`, `email_taken`, `unsupported_grant_type`, `invalid_grant`, `email_not_confirmed`, `invalid_link`, `email_disabled`, `invalid_token`, `missing_identity`, `forbidden`, `user_not_found` ou `internal_error`.
+Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expires_at", "refresh_token", "user"}`, et un utilisateur `{"id", "email", "created_at", "email_confirmed_at"}` (`null` tant que l'adresse n'est pas confirmée). 
+
+### Erreurs
+
+Format de la décision 0016 : `{"error", "message"}`, plus des champs facultatifs qui n'apparaissent que s'ils ont une valeur : `reason` (cas précis), `parameter` (champ du corps ou paramètre d'URL en cause, ou `body`), `position` (caractère du corps JSON où la lecture a échoué, à partir de 1), `expected` (valeurs acceptées) et `suggestion` (valeur acceptée la plus proche).
+
+| `error` | `reason` |
+| --- | --- |
+| `invalid_request` | `invalid_json`, `unknown_field`, `invalid_field_type`, `body_too_large`, `unknown_link_type`, `invalid_field_combination`, `invalid_code_challenge`, `invalid_integer` |
+| `invalid_grant` | `invalid_credentials` (email inconnu ou mot de passe faux, sans distinction), `unknown_refresh_token`, `refresh_token_expired`, `refresh_token_reused` (la session est alors fermée), `session_revoked`, `invalid_auth_code`, `code_verifier_mismatch` |
+| `invalid_link` | `unknown_link` (lien inconnu ou remplacé par un email plus récent), `link_used`, `link_expired`, `invalid_code` (code faux, expiré ou épuisé, ou adresse inconnue, sans distinction) |
+| `weak_password` | `password_too_short`, `password_too_long` |
+| `invalid_token` | `missing_token`, `invalid_token`, `token_expired` (renouveler la session), `user_not_found` (compte supprimé depuis) |
+| `not_found` | `unknown_route` |
+
+Autres valeurs de `error`, sans `reason` : `invalid_email`, `email_taken`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `method_not_allowed` (avec l'en-tête `Allow`), `missing_identity`, `forbidden`, `user_not_found` et `internal_error`.
+
+Une raison n'est précise que si elle ne révèle rien sur les autres comptes : un lien, un refresh token ou un code d'autorisation sont des secrets aléatoires que seul leur détenteur peut présenter, alors qu'une adresse et un code à six chiffres se devinent.
 
 ## Emails
 

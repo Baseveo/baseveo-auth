@@ -53,10 +53,18 @@ func requireServiceRole(next http.HandlerFunc) http.Handler {
 func (handler *Handler) listUsers(writer http.ResponseWriter, request *http.Request) {
 	parameters := request.URL.Query()
 	page, validPage := positiveParameter(parameters.Get("page"), 1)
+	if !validPage {
+		writeResponse(writer, http.StatusBadRequest, errorResponse{
+			Error: "invalid_request", Reason: "invalid_integer", Message: "page must be a positive integer", Parameter: "page",
+		})
+		return
+	}
 	perPage, validPerPage := positiveParameter(parameters.Get("per_page"), defaultUsersPerPage)
-	if !validPage || !validPerPage || perPage > maximumUsersPerPage {
-		writeError(writer, http.StatusBadRequest, "invalid_request",
-			"page must be a positive integer and per_page an integer from 1 to "+strconv.Itoa(maximumUsersPerPage))
+	if !validPerPage || perPage > maximumUsersPerPage {
+		writeResponse(writer, http.StatusBadRequest, errorResponse{
+			Error: "invalid_request", Reason: "invalid_integer",
+			Message: "per_page must be an integer from 1 to " + strconv.Itoa(maximumUsersPerPage), Parameter: "per_page",
+		})
 		return
 	}
 
@@ -84,12 +92,7 @@ func (handler *Handler) createUser(writer http.ResponseWriter, request *http.Req
 
 	user, err := handler.service.CreateUser(request.Context(), body.Email, body.Password)
 	switch {
-	case errors.Is(err, ErrInvalidEmail):
-		writeError(writer, http.StatusUnprocessableEntity, "invalid_email", ErrInvalidEmail.Error())
-	case errors.Is(err, ErrWeakPassword):
-		writeError(writer, http.StatusUnprocessableEntity, "weak_password", err.Error())
-	case errors.Is(err, ErrEmailTaken):
-		writeError(writer, http.StatusConflict, "email_taken", ErrEmailTaken.Error())
+	case writeCredentialsError(writer, err):
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:

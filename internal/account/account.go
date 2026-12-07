@@ -197,7 +197,8 @@ type Store interface {
 	// was created for the user after throttleSince.
 	SaveOneTimeToken(ctx context.Context, token NewOneTimeToken, throttleSince time.Time) error
 	// UseOneTimeToken atomically marks an unused, unexpired token of this purpose as used and
-	// returns its user's ID. Any other token gives ErrInvalidLink.
+	// returns its user's ID. Any other token gives ErrLinkUsed, ErrLinkExpired or, when no token
+	// of this purpose has the hash, ErrUnknownLink; all three wrap ErrInvalidLink.
 	UseOneTimeToken(ctx context.Context, hash []byte, purpose Purpose, usedAt time.Time) (string, error)
 	// UseOneTimeCode atomically marks the user's unused, unexpired token of this purpose as used
 	// when codeHash matches its code and fewer than maximumAttempts wrong codes were tried. Any

@@ -23,6 +23,11 @@ const (
 // ErrInvalidToken is returned for any token that is malformed, forged, expired or foreign.
 var ErrInvalidToken = errors.New("invalid access token")
 
+// ErrTokenExpired is returned for a genuine token whose lifetime is over, so that clients know
+// to refresh their session rather than sign in again. It wraps ErrInvalidToken. The signature
+// is checked first: a forged token never gets this error.
+var ErrTokenExpired = fmt.Errorf("%w: expired", ErrInvalidToken)
+
 // Subject identifies who a token is issued to.
 type Subject struct {
 	UserID    string
@@ -113,6 +118,9 @@ func (issuer *Issuer) Issue(subject Subject) (Token, error) {
 func (issuer *Issuer) Verify(value string) (Claims, error) {
 	var claims Claims
 	if err := issuer.verifier.Verify(value, &claims); err != nil {
+		if errors.Is(err, jwt.ErrTokenExpired) {
+			return Claims{}, fmt.Errorf("%w: %w", ErrTokenExpired, err)
+		}
 		return Claims{}, fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	}
 	if claims.SessionID == "" {

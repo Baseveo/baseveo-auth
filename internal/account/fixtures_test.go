@@ -406,8 +406,13 @@ func (store *memoryStore) UseOneTimeToken(_ context.Context, hash []byte, purpos
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	token, found := store.oneTimeTokens[hex.EncodeToString(hash)]
-	if !found || token.used || token.purpose != purpose || !usedAt.Before(token.expiresAt) {
-		return "", account.ErrInvalidLink
+	switch {
+	case !found || token.purpose != purpose:
+		return "", account.ErrUnknownLink
+	case token.used:
+		return "", account.ErrLinkUsed
+	case !usedAt.Before(token.expiresAt):
+		return "", account.ErrLinkExpired
 	}
 	token.used = true
 	return token.userID, nil

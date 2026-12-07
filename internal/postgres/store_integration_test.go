@@ -303,17 +303,18 @@ func TestOneTimeTokenCanBeUsedOnlyOnce(t *testing.T) {
 
 	require.NoError(t, firstErr)
 	assert.Equal(t, user.ID, userID)
-	require.ErrorIs(t, secondErr, account.ErrInvalidLink)
+	require.ErrorIs(t, secondErr, account.ErrLinkUsed)
 }
 
 func TestOneTimeTokenRefusesTheWrongPurposeAndExpiry(t *testing.T) {
 	tests := []struct {
-		name    string
-		purpose account.Purpose
-		usedAt  time.Time
+		name     string
+		purpose  account.Purpose
+		usedAt   time.Time
+		expected error
 	}{
-		{name: "other purpose", purpose: account.PurposePasswordRecovery, usedAt: now},
-		{name: "expired", purpose: account.PurposeEmailConfirmation, usedAt: now.Add(time.Hour)},
+		{name: "other purpose", purpose: account.PurposePasswordRecovery, usedAt: now, expected: account.ErrUnknownLink},
+		{name: "expired", purpose: account.PurposeEmailConfirmation, usedAt: now.Add(time.Hour), expected: account.ErrLinkExpired},
 	}
 
 	for _, test := range tests {
@@ -324,7 +325,7 @@ func TestOneTimeTokenRefusesTheWrongPurposeAndExpiry(t *testing.T) {
 
 			_, err := store.UseOneTimeToken(t.Context(), hash, test.purpose, test.usedAt)
 
-			require.ErrorIs(t, err, account.ErrInvalidLink)
+			require.ErrorIs(t, err, test.expected)
 		})
 	}
 }
@@ -342,7 +343,7 @@ func TestSaveOneTimeTokenThrottlesAndReplacesEarlierTokens(t *testing.T) {
 
 	require.ErrorIs(t, throttledErr, account.ErrTooManyEmails)
 	_, earlierErr := store.UseOneTimeToken(t.Context(), earlier, account.PurposeEmailConfirmation, now.Add(2*time.Minute))
-	require.ErrorIs(t, earlierErr, account.ErrInvalidLink)
+	require.ErrorIs(t, earlierErr, account.ErrUnknownLink)
 	_, laterErr := store.UseOneTimeToken(t.Context(), later, account.PurposeEmailConfirmation, now.Add(2*time.Minute))
 	require.NoError(t, laterErr)
 }
