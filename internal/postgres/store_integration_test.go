@@ -166,7 +166,7 @@ func TestFullAccountFlowAgainstPostgres(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	signedUp, signUpErr := service.SignUp(t.Context(), "Bob@Example.com", "correct horse battery staple")
+	signedUp, signUpErr := service.SignUp(t.Context(), "Bob@Example.com", "correct horse battery staple", nil)
 	signedIn, signInErr := service.SignInWithPassword(t.Context(), "bob@example.com", "correct horse battery staple")
 	refreshed, refreshErr := service.Refresh(t.Context(), signedIn.RefreshToken)
 	_, reuseErr := service.Refresh(t.Context(), signedIn.RefreshToken)
@@ -298,11 +298,11 @@ func TestOneTimeTokenCanBeUsedOnlyOnce(t *testing.T) {
 	user, _ := createUserWithSession(t, store)
 	hash := saveOneTimeToken(t, store, user.ID, account.PurposeEmailConfirmation, "link", now)
 
-	userID, firstErr := store.UseOneTimeToken(t.Context(), hash, account.PurposeEmailConfirmation, now)
+	used, firstErr := store.UseOneTimeToken(t.Context(), hash, account.PurposeEmailConfirmation, now)
 	_, secondErr := store.UseOneTimeToken(t.Context(), hash, account.PurposeEmailConfirmation, now)
 
 	require.NoError(t, firstErr)
-	assert.Equal(t, user.ID, userID)
+	assert.Equal(t, user.ID, used.UserID)
 	require.ErrorIs(t, secondErr, account.ErrLinkUsed)
 }
 
@@ -452,8 +452,8 @@ func TestOneTimeCodeWorksOnceWithTheRightCode(t *testing.T) {
 	user, _ := createUserWithSession(t, store)
 	saveTokenWithCode(t, store, user.ID, "123456")
 
-	firstErr := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
-	secondErr := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
+	_, firstErr := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
+	_, secondErr := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
 
 	require.NoError(t, firstErr)
 	require.ErrorIs(t, secondErr, account.ErrInvalidLink)
@@ -464,11 +464,11 @@ func TestOneTimeCodeStopsWorkingAfterTheMaximumOfWrongAttempts(t *testing.T) {
 	user, _ := createUserWithSession(t, store)
 	saveTokenWithCode(t, store, user.ID, "123456")
 	for range 5 {
-		err := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("000000"), now, 5)
+		_, err := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("000000"), now, 5)
 		require.ErrorIs(t, err, account.ErrInvalidLink)
 	}
 
-	err := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
+	_, err := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
 
 	require.ErrorIs(t, err, account.ErrInvalidLink)
 }

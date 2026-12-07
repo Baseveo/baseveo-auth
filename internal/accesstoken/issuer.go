@@ -4,6 +4,7 @@
 package accesstoken
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -30,9 +31,11 @@ var ErrTokenExpired = fmt.Errorf("%w: expired", ErrInvalidToken)
 
 // Subject identifies who a token is issued to.
 type Subject struct {
-	UserID    string
-	Email     string
-	SessionID string
+	UserID       string
+	Email        string
+	SessionID    string
+	UserMetadata map[string]json.RawMessage
+	AppMetadata  map[string]json.RawMessage
 }
 
 // Token is a signed access token and the moment it stops being accepted.
@@ -46,6 +49,9 @@ type Claims struct {
 	Email     string `json:"email"`
 	Role      string `json:"role"`
 	SessionID string `json:"session_id"`
+	// UserMetadata is written by the user, AppMetadata by service_role only (decision 0018).
+	UserMetadata map[string]json.RawMessage `json:"user_metadata"`
+	AppMetadata  map[string]json.RawMessage `json:"app_metadata"`
 	jwt.RegisteredClaims
 }
 
@@ -94,9 +100,11 @@ func (issuer *Issuer) Issue(subject Subject) (Token, error) {
 	expiresAt := issuedAt.Add(issuer.lifetime)
 
 	claims := Claims{
-		Email:     subject.Email,
-		Role:      Role,
-		SessionID: subject.SessionID,
+		Email:        subject.Email,
+		Role:         Role,
+		SessionID:    subject.SessionID,
+		UserMetadata: emptyIfNil(subject.UserMetadata),
+		AppMetadata:  emptyIfNil(subject.AppMetadata),
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    issuer.issuer,
 			Subject:   subject.UserID,
@@ -127,4 +135,12 @@ func (issuer *Issuer) Verify(value string) (Claims, error) {
 		return Claims{}, fmt.Errorf("%w: missing session", ErrInvalidToken)
 	}
 	return claims, nil
+}
+
+// emptyIfNil keeps both metadata claims objects, so that readers never meet null.
+func emptyIfNil(metadata map[string]json.RawMessage) map[string]json.RawMessage {
+	if metadata == nil {
+		return map[string]json.RawMessage{}
+	}
+	return metadata
 }

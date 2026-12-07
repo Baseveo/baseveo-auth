@@ -3,6 +3,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -29,43 +30,90 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// CreateUser inserts a user, or returns account.ErrEmailTaken.
-func (store *Store) CreateUser(ctx context.Context, newUser account.NewUser) (account.User, error) {
-	user := account.User{Email: newUser.Email, CreatedAt: newUser.CreatedAt, EmailConfirmedAt: newUser.EmailConfirmedAt}
-	err := store.pool.QueryRow(ctx, `
-		INSERT INTO auth.users (email, password_hash, created_at, updated_at, email_confirmed_at)
-		VALUES ($1, $2, $3, $3, $4)
-		RETURNING id::text`,
-		newUser.Email, nullableString(newUser.PasswordHash), newUser.CreatedAt, nullableTime(newUser.EmailConfirmedAt),
-	).Scan(&user.ID)
+// userColumns are the columns scanUser reads, in its order.
+const userColumns = `id::text, email, password_hash, created_at, updated_at, email_confirmed_at,
+	last_sign_in_at, banned_until, deleted_at, new_email, user_metadata, app_metadata`
 
+// scanUser reads a row of userColumns.
+func scanUser(row pgx.Row, extra ...any) (account.StoredUser, error) {
+	var (
+		user                                                   account.StoredUser
+		passwordHash, newEmail                                 *string
+		emailConfirmedAt, lastSignInAt, bannedUntil, deletedAt *time.Time
+		userMetadata, appMetadata                              []byte
+	)
+	destinations := append([]any{
+		&user.ID, &user.Email, &passwordHash, &user.CreatedAt, &user.UpdatedAt, &emailConfirmedAt,
+		&lastSignInAt, &bannedUntil, &deletedAt, &newEmail, &userMetadata, &appMetadata,
+	}, extra...)
+	if err := row.Scan(destinations...); err != nil {
+		return account.StoredUser{}, err
+	}
+	user.PasswordHash = stringOrEmpty(passwordHash)
+	user.NewEmail = stringOrEmpty(newEmail)
+	user.EmailConfirmedAt = timeOrZero(emailConfirmedAt)
+	user.LastSignInAt = timeOrZero(lastSignInAt)
+	user.BannedUntil = timeOrZero(bannedUntil)
+	user.DeletedAt = timeOrZero(deletedAt)
+	if err := json.Unmarshal(userMetadata, &user.UserMetadata); err != nil {
+		return account.StoredUser{}, fmt.Errorf("read user_metadata: %w", err)
+	}
+	if err := json.Unmarshal(appMetadata, &user.AppMetadata); err != nil {
+		return account.StoredUser{}, fmt.Errorf("read app_metadata: %w", err)
+	}
+	return user, nil
+}
+
+// encodeMetadata gives the JSON text to store, an empty object for nil.
+func encodeMetadata(metadata account.Metadata) (string, error) {
+	if metadata == nil {
+		return "{}", nil
+	}
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		return "", fmt.Errorf("encode metadata: %w", err)
+	}
+	return string(encoded), nil
+}
+
+// isUniqueViolation reports whether err comes from a unique index, here the email's.
+func isUniqueViolation(err error) bool {
 	var postgresError *pgconn.PgError
-	if errors.As(err, &postgresError) && postgresError.Code == uniqueViolation {
+	return errors.As(err, &postgresError) && postgresError.Code == uniqueViolation
+}
+
+// isInvalidID reports whether err comes from a text that is not a UUID.
+func isInvalidID(err error) bool {
+	var postgresError *pgconn.PgError
+	return errors.As(err, &postgresError) && postgresError.Code == invalidTextRepresentation
+}
+
+// CreateUser inserts a user, or returns account.ErrEmailTaken. app_metadata starts with the
+// user's provider.
+func (store *Store) CreateUser(ctx context.Context, newUser account.NewUser) (account.User, error) {
+	userMetadata, err := encodeMetadata(newUser.UserMetadata)
+	if err != nil {
+		return account.User{}, err
+	}
+	stored, err := scanUser(store.pool.QueryRow(ctx, `
+		INSERT INTO auth.users (email, password_hash, created_at, updated_at, email_confirmed_at, user_metadata, app_metadata)
+		VALUES ($1, $2, $3, $3, $4, $5::jsonb, jsonb_build_object('provider', $6::text, 'providers', jsonb_build_array($6::text)))
+		RETURNING `+userColumns,
+		newUser.Email, nullableString(newUser.PasswordHash), newUser.CreatedAt, nullableTime(newUser.EmailConfirmedAt),
+		userMetadata, newUser.Provider,
+	))
+	if isUniqueViolation(err) {
 		return account.User{}, account.ErrEmailTaken
 	}
 	if err != nil {
 		return account.User{}, fmt.Errorf("insert user: %w", err)
 	}
-	return user, nil
+	return stored.User, nil
 }
 
 // FindUserByEmail returns the user with this normalised email, or account.ErrUserNotFound.
 func (store *Store) FindUserByEmail(ctx context.Context, email string) (account.StoredUser, error) {
-	var (
-		user             account.StoredUser
-		passwordHash     *string
-		emailConfirmedAt *time.Time
-	)
-	err := store.pool.QueryRow(ctx, `
-		SELECT id::text, email, password_hash, created_at, email_confirmed_at
-		FROM auth.users
-		WHERE email = $1`,
-		email,
-	).Scan(&user.ID, &user.Email, &passwordHash, &user.CreatedAt, &emailConfirmedAt)
-	if passwordHash != nil {
-		user.PasswordHash = *passwordHash
-	}
-	user.EmailConfirmedAt = timeOrZero(emailConfirmedAt)
+	user, err := scanUser(store.pool.QueryRow(ctx, `SELECT `+userColumns+` FROM auth.users WHERE email = $1`, email))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return account.StoredUser{}, account.ErrUserNotFound
 	}
@@ -77,33 +125,117 @@ func (store *Store) FindUserByEmail(ctx context.Context, email string) (account.
 
 // FindUserByID returns the user with this ID, or account.ErrUserNotFound.
 func (store *Store) FindUserByID(ctx context.Context, id string) (account.User, error) {
-	var (
-		user             account.User
-		emailConfirmedAt *time.Time
-	)
-	err := store.pool.QueryRow(ctx, `
-		SELECT id::text, email, created_at, email_confirmed_at
-		FROM auth.users
-		WHERE id = $1::uuid`,
-		id,
-	).Scan(&user.ID, &user.Email, &user.CreatedAt, &emailConfirmedAt)
-	user.EmailConfirmedAt = timeOrZero(emailConfirmedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+	user, err := scanUser(store.pool.QueryRow(ctx, `SELECT `+userColumns+` FROM auth.users WHERE id = $1::uuid`, id))
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidID(err) {
 		return account.User{}, account.ErrUserNotFound
 	}
 	if err != nil {
 		return account.User{}, fmt.Errorf("select user by id: %w", err)
 	}
-	return user, nil
+	return user.User, nil
 }
 
-// ListUsers returns a page of users, newest first, with the number of users matched.
+// UpdateUser locks the user's row while change runs, so that concurrent updates apply one
+// after the other.
+func (store *Store) UpdateUser(ctx context.Context, id string, change func(*account.StoredUser) error, updatedAt time.Time) (account.User, error) {
+	var updated account.User
+	err := pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
+		user, err := scanUser(transaction.QueryRow(ctx, `SELECT `+userColumns+` FROM auth.users WHERE id = $1::uuid FOR UPDATE`, id))
+		if errors.Is(err, pgx.ErrNoRows) || isInvalidID(err) {
+			return account.ErrUserNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("select user for update: %w", err)
+		}
+		if err := change(&user); err != nil {
+			return err
+		}
+		userMetadata, err := encodeMetadata(user.UserMetadata)
+		if err != nil {
+			return err
+		}
+		appMetadata, err := encodeMetadata(user.AppMetadata)
+		if err != nil {
+			return err
+		}
+		written, err := scanUser(transaction.QueryRow(ctx, `
+			UPDATE auth.users
+			SET email = $2, new_email = $3, password_hash = $4, email_confirmed_at = $5, banned_until = $6,
+				deleted_at = $7, user_metadata = $8::jsonb, app_metadata = $9::jsonb, updated_at = $10
+			WHERE id = $1::uuid
+			RETURNING `+userColumns,
+			id, user.Email, nullableString(user.NewEmail), nullableString(user.PasswordHash), nullableTime(user.EmailConfirmedAt),
+			nullableTime(user.BannedUntil), nullableTime(user.DeletedAt), userMetadata, appMetadata, updatedAt,
+		))
+		if isUniqueViolation(err) {
+			return account.ErrEmailTaken
+		}
+		if err != nil {
+			return fmt.Errorf("update user: %w", err)
+		}
+		updated = written.User
+		return nil
+	})
+	if err != nil {
+		return account.User{}, err
+	}
+	return updated, nil
+}
+
+// RecordSignIn sets last_sign_in_at and, in the same statement, adds the provider to app_metadata.
+func (store *Store) RecordSignIn(ctx context.Context, userID, provider string, signedInAt time.Time) (account.User, error) {
+	user, err := scanUser(store.pool.QueryRow(ctx, `
+		UPDATE auth.users
+		SET last_sign_in_at = $3,
+			app_metadata = CASE WHEN $2 = '' THEN app_metadata ELSE app_metadata || jsonb_build_object(
+				'provider', coalesce(app_metadata->'provider', to_jsonb($2::text)),
+				'providers', CASE
+					WHEN coalesce(app_metadata->'providers', '[]') ? $2 THEN app_metadata->'providers'
+					ELSE coalesce(app_metadata->'providers', '[]') || to_jsonb($2::text)
+				END)
+			END
+		WHERE id = $1::uuid
+		RETURNING `+userColumns,
+		userID, provider, signedInAt,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return account.User{}, account.ErrUserNotFound
+	}
+	if err != nil {
+		return account.User{}, fmt.Errorf("record sign-in: %w", err)
+	}
+	return user.User, nil
+}
+
+// DeleteIdentities unlinks every OAuth account of the user.
+func (store *Store) DeleteIdentities(ctx context.Context, userID string) error {
+	if _, err := store.pool.Exec(ctx, `DELETE FROM auth.identities WHERE user_id = $1::uuid`, userID); err != nil {
+		return fmt.Errorf("delete identities: %w", err)
+	}
+	return nil
+}
+
+// DeleteOneTimeTokens removes the user's unused one-time tokens of this purpose.
+func (store *Store) DeleteOneTimeTokens(ctx context.Context, userID string, purpose account.Purpose) error {
+	_, err := store.pool.Exec(ctx, `
+		DELETE FROM auth.one_time_tokens
+		WHERE user_id = $1::uuid AND purpose = $2 AND used_at IS NULL`,
+		userID, string(purpose),
+	)
+	if err != nil {
+		return fmt.Errorf("delete one-time tokens: %w", err)
+	}
+	return nil
+}
+
+// ListUsers returns a page of users, newest first, with the number of users matched. Softly
+// deleted users are left out.
 func (store *Store) ListUsers(ctx context.Context, query account.UserQuery) (account.UsersPage, error) {
 	// strpos rather than LIKE: the search text is plain, so % and _ must not act as wildcards.
 	rows, err := store.pool.Query(ctx, `
-		SELECT id::text, email, created_at, email_confirmed_at, count(*) OVER ()
+		SELECT `+userColumns+`, count(*) OVER ()
 		FROM auth.users
-		WHERE $1 = '' OR strpos(email, $1) > 0
+		WHERE deleted_at IS NULL AND ($1 = '' OR strpos(email, $1) > 0)
 		ORDER BY created_at DESC, id
 		LIMIT $2 OFFSET $3`,
 		query.EmailContains, query.Limit, query.Offset,
@@ -113,16 +245,12 @@ func (store *Store) ListUsers(ctx context.Context, query account.UserQuery) (acc
 	}
 	page := account.UsersPage{Users: []account.User{}}
 	for rows.Next() {
-		var (
-			user             account.User
-			emailConfirmedAt *time.Time
-		)
-		if err := rows.Scan(&user.ID, &user.Email, &user.CreatedAt, &emailConfirmedAt, &page.Total); err != nil {
+		user, err := scanUser(rows, &page.Total)
+		if err != nil {
 			rows.Close()
 			return account.UsersPage{}, fmt.Errorf("select users: %w", err)
 		}
-		user.EmailConfirmedAt = timeOrZero(emailConfirmedAt)
-		page.Users = append(page.Users, user)
+		page.Users = append(page.Users, user.User)
 	}
 	if err := rows.Err(); err != nil {
 		return account.UsersPage{}, fmt.Errorf("select users: %w", err)
@@ -130,7 +258,7 @@ func (store *Store) ListUsers(ctx context.Context, query account.UserQuery) (acc
 	if len(page.Users) == 0 && query.Offset > 0 {
 		// Past the last page the window count is missing: count on its own.
 		err := store.pool.QueryRow(ctx, `
-			SELECT count(*) FROM auth.users WHERE $1 = '' OR strpos(email, $1) > 0`,
+			SELECT count(*) FROM auth.users WHERE deleted_at IS NULL AND ($1 = '' OR strpos(email, $1) > 0)`,
 			query.EmailContains,
 		).Scan(&page.Total)
 		if err != nil {
@@ -143,8 +271,7 @@ func (store *Store) ListUsers(ctx context.Context, query account.UserQuery) (acc
 // DeleteUser removes a user; sessions and refresh tokens go with them (ON DELETE CASCADE).
 func (store *Store) DeleteUser(ctx context.Context, id string) error {
 	tag, err := store.pool.Exec(ctx, `DELETE FROM auth.users WHERE id = $1::uuid`, id)
-	var postgresError *pgconn.PgError
-	if errors.As(err, &postgresError) && postgresError.Code == invalidTextRepresentation {
+	if isInvalidID(err) {
 		return account.ErrUserNotFound
 	}
 	if err != nil {
@@ -344,9 +471,9 @@ func saveOneTimeToken(ctx context.Context, transaction pgx.Tx, token account.New
 	}
 
 	_, err = transaction.Exec(ctx, `
-		INSERT INTO auth.one_time_tokens (token_hash, code_hash, user_id, purpose, created_at, expires_at)
-		VALUES ($1, $2, $3::uuid, $4, $5, $6)`,
-		token.Hash, token.CodeHash, token.UserID, string(token.Purpose), token.CreatedAt, token.ExpiresAt,
+		INSERT INTO auth.one_time_tokens (token_hash, code_hash, user_id, purpose, email, created_at, expires_at)
+		VALUES ($1, $2, $3::uuid, $4, $5, $6, $7)`,
+		token.Hash, token.CodeHash, token.UserID, string(token.Purpose), nullableString(token.Email), token.CreatedAt, token.ExpiresAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert one-time token: %w", err)
@@ -357,22 +484,26 @@ func saveOneTimeToken(ctx context.Context, transaction pgx.Tx, token account.New
 // UseOneTimeToken marks the token as used in a single UPDATE, so that of two concurrent
 // requests with the same link only one can succeed. Only when that fails does it read the token
 // again, to say why: the answer explains a refusal and never decides one.
-func (store *Store) UseOneTimeToken(ctx context.Context, hash []byte, purpose account.Purpose, usedAt time.Time) (string, error) {
-	var userID string
+func (store *Store) UseOneTimeToken(ctx context.Context, hash []byte, purpose account.Purpose, usedAt time.Time) (account.UsedOneTimeToken, error) {
+	var (
+		used  account.UsedOneTimeToken
+		email *string
+	)
 	err := store.pool.QueryRow(ctx, `
 		UPDATE auth.one_time_tokens
 		SET used_at = $3
 		WHERE token_hash = $1 AND purpose = $2 AND used_at IS NULL AND expires_at > $3
-		RETURNING user_id::text`,
+		RETURNING user_id::text, email`,
 		hash, string(purpose), usedAt,
-	).Scan(&userID)
+	).Scan(&used.UserID, &email)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", store.whyLinkRefused(ctx, hash, purpose)
+		return account.UsedOneTimeToken{}, store.whyLinkRefused(ctx, hash, purpose)
 	}
 	if err != nil {
-		return "", fmt.Errorf("mark one-time token as used: %w", err)
+		return account.UsedOneTimeToken{}, fmt.Errorf("mark one-time token as used: %w", err)
 	}
-	return userID, nil
+	used.Email = stringOrEmpty(email)
+	return used, nil
 }
 
 // whyLinkRefused tells a used link from an expired or unknown one.
@@ -412,19 +543,21 @@ func (store *Store) RevokeAllSessions(ctx context.Context, userID string, revoke
 
 // UseOneTimeCode uses the code in a single UPDATE, then counts a failed attempt when it did not
 // match, so that concurrent guesses cannot get past the attempt limit together.
-func (store *Store) UseOneTimeCode(ctx context.Context, userID string, purpose account.Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) error {
-	tag, err := store.pool.Exec(ctx, `
+func (store *Store) UseOneTimeCode(ctx context.Context, userID string, purpose account.Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) (string, error) {
+	var email *string
+	err := store.pool.QueryRow(ctx, `
 		UPDATE auth.one_time_tokens
 		SET used_at = $4
 		WHERE user_id = $1::uuid AND purpose = $2 AND code_hash = $3
-		  AND used_at IS NULL AND expires_at > $4 AND failed_code_attempts < $5`,
+		  AND used_at IS NULL AND expires_at > $4 AND failed_code_attempts < $5
+		RETURNING email`,
 		userID, string(purpose), codeHash, usedAt, maximumAttempts,
-	)
-	if err != nil {
-		return fmt.Errorf("mark one-time code as used: %w", err)
+	).Scan(&email)
+	if err == nil {
+		return stringOrEmpty(email), nil
 	}
-	if tag.RowsAffected() == 1 {
-		return nil
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("mark one-time code as used: %w", err)
 	}
 
 	_, err = store.pool.Exec(ctx, `
@@ -434,9 +567,9 @@ func (store *Store) UseOneTimeCode(ctx context.Context, userID string, purpose a
 		userID, string(purpose), usedAt,
 	)
 	if err != nil {
-		return fmt.Errorf("count failed code attempt: %w", err)
+		return "", fmt.Errorf("count failed code attempt: %w", err)
 	}
-	return account.ErrInvalidLink
+	return "", account.ErrInvalidLink
 }
 
 // SaveOAuthFlow stores an OAuth sign-in waiting for the provider's redirect.
@@ -551,6 +684,13 @@ func nullableTime(value time.Time) *time.Time {
 		return nil
 	}
 	return &value
+}
+
+func stringOrEmpty(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func timeOrZero(value *time.Time) time.Time {

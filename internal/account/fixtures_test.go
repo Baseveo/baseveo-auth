@@ -3,6 +3,7 @@ package account_test
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"math/rand/v2"
 	"net/url"
 	"slices"
@@ -126,7 +127,7 @@ func newFixtureWith(t *testing.T, mode emailMode, configure func(*account.Depend
 // signUp signs up a user when confirmation is not required, so a session always comes back.
 func (fixture fixture) signUp(t *testing.T, email, password string) (account.SignedIn, error) {
 	t.Helper()
-	result, err := fixture.service.SignUp(t.Context(), email, password)
+	result, err := fixture.service.SignUp(t.Context(), email, password, nil)
 	if err != nil {
 		return account.SignedIn{}, err
 	}
@@ -168,6 +169,7 @@ type memoryStore struct {
 type memoryOneTimeToken struct {
 	userID             string
 	purpose            account.Purpose
+	email              string
 	codeHash           string
 	createdAt          time.Time
 	expiresAt          time.Time
@@ -216,9 +218,84 @@ func (store *memoryStore) CreateUser(_ context.Context, newUser account.NewUser)
 			return account.User{}, account.ErrEmailTaken
 		}
 	}
-	user := account.User{ID: store.newID(), Email: newUser.Email, CreatedAt: newUser.CreatedAt, EmailConfirmedAt: newUser.EmailConfirmedAt}
+	user := account.User{
+		ID: store.newID(), Email: newUser.Email, CreatedAt: newUser.CreatedAt, UpdatedAt: newUser.CreatedAt,
+		EmailConfirmedAt: newUser.EmailConfirmedAt, UserMetadata: account.Metadata{}.Merged(newUser.UserMetadata),
+		AppMetadata: account.Metadata{
+			"provider":  json.RawMessage(`"` + newUser.Provider + `"`),
+			"providers": json.RawMessage(`["` + newUser.Provider + `"]`),
+		},
+	}
 	store.users[user.ID] = account.StoredUser{User: user, PasswordHash: newUser.PasswordHash}
 	return user, nil
+}
+
+func (store *memoryStore) UpdateUser(_ context.Context, id string, change func(*account.StoredUser) error, updatedAt time.Time) (account.User, error) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	user, found := store.users[id]
+	if !found {
+		return account.User{}, account.ErrUserNotFound
+	}
+	if err := change(&user); err != nil {
+		return account.User{}, err
+	}
+	for otherID, other := range store.users {
+		if otherID != id && other.Email == user.Email {
+			return account.User{}, account.ErrEmailTaken
+		}
+	}
+	user.UpdatedAt = updatedAt
+	store.users[id] = user
+	return user.User, nil
+}
+
+func (store *memoryStore) RecordSignIn(_ context.Context, userID, provider string, signedInAt time.Time) (account.User, error) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	user, found := store.users[userID]
+	if !found {
+		return account.User{}, account.ErrUserNotFound
+	}
+	user.LastSignInAt = signedInAt
+	if provider != "" {
+		var providers []string
+		if err := json.Unmarshal(user.AppMetadata["providers"], &providers); err != nil {
+			return account.User{}, err
+		}
+		if !slices.Contains(providers, provider) {
+			providers = append(providers, provider)
+		}
+		encoded, err := json.Marshal(providers)
+		if err != nil {
+			return account.User{}, err
+		}
+		user.AppMetadata = user.AppMetadata.Merged(account.Metadata{"providers": encoded})
+	}
+	store.users[userID] = user
+	return user.User, nil
+}
+
+func (store *memoryStore) DeleteIdentities(_ context.Context, userID string) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	for key, identity := range store.oauth.identities {
+		if identity == userID {
+			delete(store.oauth.identities, key)
+		}
+	}
+	return nil
+}
+
+func (store *memoryStore) DeleteOneTimeTokens(_ context.Context, userID string, purpose account.Purpose) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	for hash, token := range store.oneTimeTokens {
+		if token.userID == userID && token.purpose == purpose && !token.used {
+			delete(store.oneTimeTokens, hash)
+		}
+	}
+	return nil
 }
 
 func (store *memoryStore) FindUserByEmail(_ context.Context, email string) (account.StoredUser, error) {
@@ -247,7 +324,7 @@ func (store *memoryStore) ListUsers(_ context.Context, query account.UserQuery) 
 	defer store.mutex.Unlock()
 	var matched []account.User
 	for _, user := range store.users {
-		if strings.Contains(user.Email, query.EmailContains) {
+		if user.DeletedAt.IsZero() && strings.Contains(user.Email, query.EmailContains) {
 			matched = append(matched, user.User)
 		}
 	}
@@ -342,7 +419,7 @@ func (store *memoryStore) RevokeOtherSessions(_ context.Context, userID, keptSes
 	return nil
 }
 
-func (store *memoryStore) UpdatePassword(_ context.Context, userID, passwordHash string, _ time.Time) error {
+func (store *memoryStore) UpdatePassword(_ context.Context, userID, passwordHash string, updatedAt time.Time) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	user, found := store.users[userID]
@@ -350,6 +427,7 @@ func (store *memoryStore) UpdatePassword(_ context.Context, userID, passwordHash
 		return account.ErrUserNotFound
 	}
 	user.PasswordHash = passwordHash
+	user.UpdatedAt = updatedAt
 	store.users[userID] = user
 	return nil
 }
@@ -395,6 +473,7 @@ func (store *memoryStore) SaveOneTimeToken(_ context.Context, token account.NewO
 	store.oneTimeTokens[hex.EncodeToString(token.Hash)] = &memoryOneTimeToken{
 		userID:    token.UserID,
 		purpose:   token.Purpose,
+		email:     token.Email,
 		codeHash:  hex.EncodeToString(token.CodeHash),
 		createdAt: token.CreatedAt,
 		expiresAt: token.ExpiresAt,
@@ -402,20 +481,20 @@ func (store *memoryStore) SaveOneTimeToken(_ context.Context, token account.NewO
 	return nil
 }
 
-func (store *memoryStore) UseOneTimeToken(_ context.Context, hash []byte, purpose account.Purpose, usedAt time.Time) (string, error) {
+func (store *memoryStore) UseOneTimeToken(_ context.Context, hash []byte, purpose account.Purpose, usedAt time.Time) (account.UsedOneTimeToken, error) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	token, found := store.oneTimeTokens[hex.EncodeToString(hash)]
 	switch {
 	case !found || token.purpose != purpose:
-		return "", account.ErrUnknownLink
+		return account.UsedOneTimeToken{}, account.ErrUnknownLink
 	case token.used:
-		return "", account.ErrLinkUsed
+		return account.UsedOneTimeToken{}, account.ErrLinkUsed
 	case !usedAt.Before(token.expiresAt):
-		return "", account.ErrLinkExpired
+		return account.UsedOneTimeToken{}, account.ErrLinkExpired
 	}
 	token.used = true
-	return token.userID, nil
+	return account.UsedOneTimeToken{UserID: token.userID, Email: token.email}, nil
 }
 
 func (store *memoryStore) RevokeAllSessions(_ context.Context, userID string, _ time.Time) error {
@@ -429,7 +508,7 @@ func (store *memoryStore) RevokeAllSessions(_ context.Context, userID string, _ 
 	return nil
 }
 
-func (store *memoryStore) UseOneTimeCode(_ context.Context, userID string, purpose account.Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) error {
+func (store *memoryStore) UseOneTimeCode(_ context.Context, userID string, purpose account.Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) (string, error) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	for _, token := range store.oneTimeTokens {
@@ -438,9 +517,9 @@ func (store *memoryStore) UseOneTimeCode(_ context.Context, userID string, purpo
 		}
 		if token.codeHash == hex.EncodeToString(codeHash) && token.failedCodeAttempts < maximumAttempts {
 			token.used = true
-			return nil
+			return token.email, nil
 		}
 		token.failedCodeAttempts++
 	}
-	return account.ErrInvalidLink
+	return "", account.ErrInvalidLink
 }

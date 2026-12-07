@@ -10,30 +10,69 @@ Les routes n'ont pas de préfixe : le gateway publie le service sous `/auth/v1` 
 
 | Méthode et route | Corps | Réponse |
 | --- | --- | --- |
-| `POST /signup` | `{"email", "password"}` | 201 et une session ; 202 `{"confirmation_sent": true}` si la confirmation est obligatoire |
+| `POST /signup` | `{"email", "password", "data"}` ; `data`, facultatif, devient `user_metadata` | 201 et une session ; 202 `{"confirmation_sent": true}` si la confirmation est obligatoire |
 | `POST /token?grant_type=password` | `{"email", "password"}` | 200 et une session |
 | `POST /token?grant_type=refresh_token` | `{"refresh_token"}` | 200 et une nouvelle session |
 | `POST /token?grant_type=pkce` | `{"auth_code", "code_verifier"}` | 200 et une session, après une connexion OAuth |
 | `GET /user` | en-tête `Authorization: Bearer <access_token>` | 200 et l'utilisateur |
-| `PUT /user` | en-tête `Authorization: Bearer <access_token>`, `{"password"}` | 200 et l'utilisateur ; ses autres sessions sont révoquées |
-| `POST /logout` | en-tête `Authorization: Bearer <access_token>` | 204 |
-| `POST /verify` | `{"type", "token"}` ou `{"type", "email", "code"}` ; `type` vaut `signup`, `recovery` ou `magiclink` | 200 et une session |
+| `PUT /user` | en-tête `Authorization: Bearer <access_token>`, `{"password", "email", "data"}`, un champ au moins | 200 et l'utilisateur ; voir « Profil » |
+| `POST /logout?scope=local` | en-tête `Authorization: Bearer <access_token>` ; `scope` vaut `local` (par défaut), `global` ou `others` | 204 |
+| `POST /verify` | `{"type", "token"}` ou `{"type", "email", "code"}` ; `type` vaut `signup`, `recovery`, `magiclink`, `email_change` ou `invite` | 200 et une session |
 | `POST /resend` | `{"email"}` | 202, qu'un email parte ou non |
 | `POST /recover` | `{"email"}` | 202, qu'un email parte ou non |
-| `POST /otp` | `{"email", "create_user"}` ; `create_user` vaut `true` par défaut | 202, qu'un email parte ou non |
+| `POST /otp` | `{"email", "create_user", "data"}` ; `create_user` vaut `true` par défaut, `data` devient `user_metadata` d'un compte créé | 202, qu'un email parte ou non |
 | `GET /authorize?provider&redirect_to&code_challenge&code_challenge_method=S256` | ouvert par le navigateur, sans clé API | 302 vers le fournisseur |
 | `GET /callback` | ouvert par le fournisseur, sans clé API | 302 vers `redirect_to?code=…` ou `redirect_to?error=…` |
+| `GET /settings` | clé `anon` | 200 et `{"providers", "email_enabled", "email_confirmation_required"}` |
 | `GET /admin/users?page=1&per_page=50&email=` | clé `service_role` | 200 et `{"users", "total"}` |
 | `POST /admin/users` | clé `service_role`, `{"email", "password"}` | 201 et l'utilisateur, sans session |
-| `DELETE /admin/users/{id}` | clé `service_role` | 204 |
+| `GET /admin/users/{id}` | clé `service_role` | 200 et l'utilisateur, même supprimé en douceur |
+| `PUT /admin/users/{id}` | clé `service_role`, `{"email", "password", "email_confirm", "user_metadata", "app_metadata", "ban_duration"}` | 200 et l'utilisateur |
+| `DELETE /admin/users/{id}?soft=false` | clé `service_role` | 204 |
+| `POST /admin/generate_link` | clé `service_role`, `{"type", "email", "password", "new_email", "data"}` | 200 et `{"action_link", "email_otp", "verification_type", "user"}`, sans email |
+| `POST /invite` | clé `service_role`, `{"email", "data"}` | 201 et l'utilisateur ; un lien d'invitation part |
 | `GET /.well-known/jwks.json` | | 200 et `{"keys"}`, les clés publiques acceptées ; cache public de 5 minutes |
 | `GET /healthz` | | 200 |
 
-Les routes `/admin` servent au Studio et au code serveur. Elles n'acceptent que le rôle `service_role`, lu dans l'en-tête `X-Baseveo-Role` posé par le gateway : 401 `missing_identity` sans cet en-tête, 403 `forbidden` pour `anon` ou un utilisateur connecté. La liste va du plus récent au plus ancien ; `email` filtre sur une partie de l'adresse, sans tenir compte de la casse ; `per_page` vaut au plus 1000. Créer un utilisateur applique les mêmes règles que l'inscription. Supprimer un utilisateur supprime ses sessions : ses refresh tokens ne marchent plus, mais ses access tokens restent valides jusqu'à leur expiration.
+Les routes `/admin` et `/invite` servent au Studio et au code serveur. Elles n'acceptent que le rôle `service_role`, lu dans l'en-tête `X-Baseveo-Role` posé par le gateway : 401 `missing_identity` sans cet en-tête, 403 `forbidden` pour `anon` ou un utilisateur connecté. La liste va du plus récent au plus ancien ; `email` filtre sur une partie de l'adresse, sans tenir compte de la casse ; `per_page` vaut au plus 1000. Créer un utilisateur applique les mêmes règles que l'inscription. Supprimer un utilisateur supprime ses sessions : ses refresh tokens ne marchent plus, mais ses access tokens restent valides jusqu'à leur expiration.
+
+`PUT /admin/users/{id}` ne change que les champs envoyés :
+
+- `email` s'applique aussitôt et compte comme confirmé ;
+- `email_confirm: true` confirme l'adresse ;
+- `user_metadata` et `app_metadata` se fusionnent comme `data` (voir « Profil ») ; `provider` et `providers` d'`app_metadata` sont tenus par le service et refusés (`reserved_metadata_key`) ;
+- `ban_duration` vaut une durée (`24h`, `30m`) ou `none` pour lever le bannissement.
+
+Un nouveau mot de passe ou un bannissement ferme toutes les sessions. Tant que le bannissement dure, la connexion répond 403 `user_banned`, mais seulement après un mot de passe, un lien ou un code valides : sans eux, la réponse reste celle d'un échec ordinaire.
+
+`DELETE /admin/users/{id}?soft=true` garde la ligne, pour les tables qui la référencent sans `ON DELETE`. Il pose `deleted_at`, remplace l'adresse par `<id>@deleted.invalid` (qui libère l'adresse), efface le mot de passe, les métadonnées et les identités OAuth, et ferme les sessions. Un tel utilisateur n'apparaît plus dans la liste, et ses jetons d'accès encore valides reçoivent `user_not_found` sur `GET /user`. Sans `soft`, la suppression est définitive, y compris d'un compte déjà supprimé en douceur.
+
+`POST /admin/generate_link` crée le jeton d'un lien sans l'envoyer : le serveur de l'application l'envoie par ses propres moyens. `type` vaut :
+
+- `signup` (crée l'utilisateur avec `password`, non confirmé) ;
+- `invite` (crée l'utilisateur sans mot de passe) ;
+- `magiclink` ou `recovery` (l'utilisateur doit exister, sinon 404 `user_not_found`) ;
+- `email_change` (avec `new_email`).
+
+Il demande `SITE_URL` (sinon 503 `links_disabled`), pas SMTP, et ne limite pas le nombre de liens.
+
+`POST /invite` crée un utilisateur sans mot de passe et lui envoie un lien d'invitation. Le lien confirme l'adresse et ouvre une session, et l'utilisateur choisit ensuite un mot de passe par `PUT /user`. Une adresse déjà inscrite répond 409 `email_taken`.
 
 Les access tokens sont signés deux fois, en ML-DSA-65 et en Ed25519, et ne sont valides que si les deux signatures le sont (décision 0015) : `alg` vaut `baseveo-ML-DSA-65-Ed25519` et `kid` nomme la clé. Un jeton pèse environ 5 Ko. Les tiers peuvent vérifier les jetons avec le paquet `accesstoken` de `baseveo-go` et les clés du JWKS, publiées sous le type `AKP` (clé ML-DSA-65 puis Ed25519 dans `pub`).
 
-Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expires_at", "refresh_token", "user"}`, et un utilisateur `{"id", "email", "created_at", "email_confirmed_at"}` (`null` tant que l'adresse n'est pas confirmée). 
+Une session vaut `{"access_token", "token_type": "bearer", "expires_in", "expires_at", "refresh_token", "user"}`.
+
+Un utilisateur vaut `{"id", "email", "new_email", "created_at", "updated_at", "email_confirmed_at", "last_sign_in_at", "banned_until", "deleted_at", "user_metadata", "app_metadata"}`. Les dates absentes valent `null`, et `new_email` aussi hors d'un changement d'adresse en cours. `last_sign_in_at` change à chaque nouvelle session (mot de passe, lien, code, OAuth), pas au renouvellement.
+
+## Profil
+
+`PUT /user` accepte trois champs. Chacun est vérifié avant que rien ne change : un champ refusé laisse le compte tel qu'il était.
+
+- **`data`** se fusionne dans `user_metadata` : une clé envoyée remplace celle du même nom, une clé à `null` est retirée, les autres restent. Le résultat ne doit pas dépasser 4 Kio en JSON compact (`metadata_too_large`), et `app_metadata` non plus.
+- **`password`** ferme les autres sessions et annule un changement d'adresse en cours : c'est ce qui reprend la main sur un compte volé.
+- **`email`** demande un changement d'adresse, que seul le lien envoyé à la nouvelle adresse confirme. Un avis part vers l'ancienne adresse ; il conseille de changer de mot de passe, ce qui annule le changement. La réponse donne l'adresse en attente dans `new_email`, et elle est la même que la nouvelle adresse soit libre ou non. Si elle est prise au moment de la confirmation, `POST /verify` répond 409 `email_taken`. Le code de l'email se vérifie avec `type` `email_change` et l'adresse actuelle du compte, que l'application connaît. Une seconde demande dans la minute répond 429 `rate_limited` (raison `email_sent_recently`, en-tête `Retry-After`). Sans SMTP, la demande répond 503 `email_disabled`.
+
+`user_metadata`, que l'utilisateur écrit, et `app_metadata`, que seul `service_role` écrit, sont aussi des claims du jeton d'accès. Un changement n'y apparaît qu'au renouvellement de la session. `app_metadata` contient `provider` (premier moyen de connexion : `email`, `google`, `github`) et `providers` (tous ceux utilisés), tenus par le service. Les politiques RLS lisent les deux par `baseveo.user_metadata()` et `baseveo.app_metadata()`. Seul `app_metadata` convient pour décider d'un accès. 
 
 ### Erreurs
 
@@ -41,8 +80,9 @@ Format de la décision 0016 : `{"error", "message"}`, plus des champs facultatif
 
 | `error` | `reason` |
 | --- | --- |
-| `invalid_request` | `invalid_json`, `unknown_field`, `invalid_field_type`, `body_too_large` (statut 413, au-delà de 1 Mio), `unknown_link_type`, `invalid_field_combination`, `invalid_code_challenge`, `invalid_integer` |
-| `invalid_grant` | `invalid_credentials` (email inconnu ou mot de passe faux, sans distinction), `unknown_refresh_token`, `refresh_token_expired`, `refresh_token_reused` (la session est alors fermée), `session_revoked`, `invalid_auth_code`, `code_verifier_mismatch` |
+| `invalid_request` | `invalid_json`, `unknown_field`, `invalid_field_type`, `body_too_large` (statut 413, au-delà de 1 Mio), `unknown_link_type`, `invalid_field_combination`, `invalid_code_challenge`, `invalid_integer`, `empty_update`, `metadata_too_large`, `reserved_metadata_key`, `unknown_scope`, `invalid_duration`, `invalid_boolean` |
+| `rate_limited` | `email_sent_recently` (statut 429) |
+| `invalid_grant` | `invalid_credentials` (email inconnu ou mot de passe faux, sans distinction), `unknown_refresh_token`, `refresh_token_expired`, `refresh_token_reused` (la session est alors fermée), `session_revoked`, `invalid_auth_code`, `code_verifier_mismatch`, `user_not_found` (compte supprimé entre le code OAuth et son échange) |
 | `invalid_link` | `unknown_link` (lien inconnu ou remplacé par un email plus récent), `link_used`, `link_expired`, `invalid_code` (code faux, expiré ou épuisé, ou adresse inconnue, sans distinction) |
 | `weak_password` | `password_too_short` (moins de 15 caractères), `password_too_long` (plus de 256 octets), `password_too_common` (dans la liste embarquée des mots de passe fuités), `password_contains_email` (contient l'adresse, ou la partie avant `@` dès 4 caractères) |
 | `invalid_token` | `missing_token`, `invalid_token`, `token_expired` (renouveler la session), `user_not_found` (compte supprimé depuis) |
@@ -50,7 +90,7 @@ Format de la décision 0016 : `{"error", "message"}`, plus des champs facultatif
 
 Les règles de mot de passe suivent NIST SP 800-63B : longueur d'abord, pas de règle de composition. La liste des mots de passe courants est embarquée (`internal/password/common_passwords.txt`, environ 11 000 entrées) : aucun mot de passe, ni morceau de son empreinte, ne sort du service. Elle vient de la liste « 1 million » de SecLists (licence MIT, voir `common_passwords.LICENSE`), réduite aux entrées de 15 caractères ou plus, en minuscules ; la comparaison ignore la casse.
 
-Autres valeurs de `error`, sans `reason` : `invalid_email`, `email_taken`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `method_not_allowed` (avec l'en-tête `Allow`), `missing_identity`, `forbidden`, `user_not_found` et `internal_error`.
+Autres valeurs de `error`, sans `reason` : `invalid_email`, `email_taken`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `links_disabled`, `user_banned` (statut 403), `method_not_allowed` (avec l'en-tête `Allow`), `missing_identity`, `forbidden`, `user_not_found` et `internal_error`.
 
 Une raison n'est précise que si elle ne révèle rien sur les autres comptes : un lien, un refresh token ou un code d'autorisation sont des secrets aléatoires que seul leur détenteur peut présenter, alors qu'une adresse et un code à six chiffres se devinent.
 
@@ -58,15 +98,17 @@ Une raison n'est précise que si elle ne révèle rien sur les autres comptes : 
 
 Quand `SMTP_HOST` est défini, l'inscription envoie un email de confirmation, `POST /recover` un email de réinitialisation et `POST /otp` un email de connexion. Sans lui, `POST /resend`, `POST /recover` et `POST /otp` répondent 503 `email_disabled`.
 
-Chaque email porte un lien et un code de 6 chiffres. Le lien ouvre `SITE_URL` avec les paramètres `type` (`signup`, `recovery` ou `magiclink`) et `token` ; la page de l'application appelle aussitôt `POST /verify` avec ces deux valeurs, retire le jeton de l'URL et garde la session reçue. Le code sert quand le lien s'ouvrirait ailleurs, par exemple dans une application mobile : elle l'envoie à `POST /verify` avec le type et l'adresse. Pour une réinitialisation, l'application demande ensuite le nouveau mot de passe et l'envoie à `PUT /user`.
+Chaque email porte un lien et un code de 6 chiffres. Le lien ouvre `SITE_URL` avec les paramètres `type` (`signup`, `recovery`, `magiclink`, `email_change` ou `invite`) et `token` ; la page de l'application appelle aussitôt `POST /verify` avec ces deux valeurs, retire le jeton de l'URL et garde la session reçue. Le code sert quand le lien s'ouvrirait ailleurs, par exemple dans une application mobile : elle l'envoie à `POST /verify` avec le type et l'adresse. Pour une réinitialisation, l'application demande ensuite le nouveau mot de passe et l'envoie à `PUT /user`.
 
-Le lien et le code d'un même email ne servent qu'une fois, à eux deux ; ils expirent au bout de 24 h (confirmation) ou 1 h (réinitialisation, connexion), et en demander de nouveaux invalide les précédents. Un code ne marche plus après 5 essais faux. Un compte reçoit au plus un email par minute et par usage. Utiliser un lien ou un code confirme l'adresse.
+Le lien et le code d'un même email ne servent qu'une fois, à eux deux ; ils expirent au bout de 24 h (confirmation, changement d'adresse, invitation) ou 1 h (réinitialisation, connexion), et en demander de nouveaux invalide les précédents. Un code ne marche plus après 5 essais faux. Un compte reçoit au plus un email par minute et par usage. Utiliser un lien ou un code confirme l'adresse.
 
 `POST /otp` crée un compte sans mot de passe pour une adresse inconnue, sauf avec `"create_user": false`. La connexion par mot de passe d'un tel compte échoue comme un mot de passe faux ; l'utilisateur peut en choisir un par `PUT /user`.
 
 Quand un compte encore non confirmé est confirmé par un email de connexion ou de réinitialisation, et non par son email d'inscription, son mot de passe est effacé et ses sessions sont révoquées : quelqu'un qui aurait inscrit l'adresse d'un autre perd ainsi l'accès.
 
 Avec `EMAIL_CONFIRMATION_REQUIRED=true`, l'inscription ne renvoie pas de session et la connexion par mot de passe d'un compte non confirmé répond `email_not_confirmed`. L'inscription répond alors 202 même pour une adresse déjà prise, pour ne pas révéler les comptes. Les comptes créés par `POST /admin/users` sont confirmés d'office.
+
+Sans confirmation obligatoire, `POST /signup` répond 409 `email_taken` à une adresse déjà inscrite. Une réponse identique dans les deux cas est impossible : une inscription réussie ouvre une session, qu'on ne peut pas donner pour un compte existant. GoTrue fait de même. Une application qui ne veut pas révéler ses comptes active `EMAIL_CONFIRMATION_REQUIRED` ; dans l'autre cas, la limite de débit du gateway freine l'énumération.
 
 Les emails partent en arrière-plan, après la réponse : un échec d'envoi apparaît dans les logs du service, pas dans la réponse.
 
@@ -139,9 +181,8 @@ docker stop baseveo-auth-test-db
 
 - MFA.
 - OAuth : fournisseur OpenID Connect générique, retour vers un schéma d'application mobile (`myapp://`), liste des identités dans `GET /user`.
-- Changement d'adresse email, modèles d'email personnalisables, nettoyage des jetons expirés et des comptes jamais confirmés.
+- `redirect_to` dans les liens envoyés par email, modèles d'email personnalisables, nettoyage des jetons expirés et des comptes jamais confirmés.
 - Limitation de débit : prévue dans le gateway. Sans lui, la connexion par mot de passe est exposée au bruteforce.
-- Sans confirmation obligatoire, `POST /signup` répond encore 409 quand l'email existe déjà, ce qui révèle les comptes existants.
 
 ## Licence
 

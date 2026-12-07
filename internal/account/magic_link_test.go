@@ -16,7 +16,7 @@ const bobEmail = "bob@example.com"
 // requestMagicLink asks a sign-in email for Bob and returns its link token and code.
 func requestMagicLink(t *testing.T, fixture fixture) (string, string) {
 	t.Helper()
-	require.NoError(t, fixture.service.RequestMagicLink(t.Context(), bobEmail, true))
+	require.NoError(t, fixture.service.RequestMagicLink(t.Context(), bobEmail, true, nil))
 	messages := fixture.mailer.messages()
 	require.NotEmpty(t, messages)
 	latest := messages[len(messages)-1]
@@ -35,7 +35,7 @@ func otherCode(code string) string {
 func TestMagicLinkRequestEmailsALinkAndASixDigitCode(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 
-	err := fixture.service.RequestMagicLink(t.Context(), bobEmail, true)
+	err := fixture.service.RequestMagicLink(t.Context(), bobEmail, true, nil)
 
 	require.NoError(t, err)
 	messages := fixture.mailer.messages()
@@ -49,7 +49,7 @@ func TestMagicLinkRequestEmailsALinkAndASixDigitCode(t *testing.T) {
 func TestMagicLinkRequestWithoutAccountCreationSendsNothingToAnUnknownAddress(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 
-	err := fixture.service.RequestMagicLink(t.Context(), bobEmail, false)
+	err := fixture.service.RequestMagicLink(t.Context(), bobEmail, false, nil)
 
 	require.NoError(t, err)
 	assert.Empty(t, fixture.mailer.messages())
@@ -78,7 +78,7 @@ func TestEmailCodeSignsTheUserIn(t *testing.T) {
 
 func TestEmailCodeConfirmsASignUp(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailConfirmationRequired)
-	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword)
+	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil)
 	require.NoError(t, err)
 	code := emailCode(t, fixture.mailer.messages()[0])
 
@@ -189,7 +189,7 @@ func TestMagicLinkKeepsThePasswordOfAConfirmedAccount(t *testing.T) {
 func TestMagicLinkRequestIsRefusedWhenEmailIsOff(t *testing.T) {
 	fixture := newFixture(t)
 
-	err := fixture.service.RequestMagicLink(t.Context(), bobEmail, true)
+	err := fixture.service.RequestMagicLink(t.Context(), bobEmail, true, nil)
 
 	require.ErrorIs(t, err, account.ErrEmailDisabled)
 }

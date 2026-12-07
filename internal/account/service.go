@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
@@ -101,8 +100,13 @@ type SignUpResult struct {
 // When confirmation is required, an already registered address gives the same result as a new
 // one, so that sign-up does not reveal which accounts exist. The owner of an unconfirmed account
 // gets a fresh link; the owner of a confirmed one gets nothing.
-func (service *Service) SignUp(ctx context.Context, email, password string) (SignUpResult, error) {
-	user, err := service.registerUser(ctx, email, password, time.Time{})
+//
+// data becomes the user's user_metadata.
+func (service *Service) SignUp(ctx context.Context, email, password string, data Metadata) (SignUpResult, error) {
+	if err := data.checkSize("data"); err != nil {
+		return SignUpResult{}, err
+	}
+	user, err := service.registerUser(ctx, email, password, time.Time{}, data)
 	if errors.Is(err, ErrEmailTaken) && service.dependencies.EmailConfirmationRequired {
 		return SignUpResult{}, service.resendToExistingUser(ctx, email)
 	}
@@ -119,7 +123,7 @@ func (service *Service) SignUp(ctx context.Context, email, password string) (Sig
 		return SignUpResult{}, nil
 	}
 
-	signedIn, err := service.openSession(ctx, user)
+	signedIn, err := service.openSession(ctx, user, EmailProvider)
 	if err != nil {
 		return SignUpResult{}, err
 	}
@@ -129,10 +133,10 @@ func (service *Service) SignUp(ctx context.Context, email, password string) (Sig
 // CreateUser registers a user without signing them in, for administrators. The address counts
 // as confirmed: the administrator vouches for it, and no email is sent.
 func (service *Service) CreateUser(ctx context.Context, email, password string) (User, error) {
-	return service.registerUser(ctx, email, password, service.dependencies.Now())
+	return service.registerUser(ctx, email, password, service.dependencies.Now(), nil)
 }
 
-func (service *Service) registerUser(ctx context.Context, email, password string, emailConfirmedAt time.Time) (User, error) {
+func (service *Service) registerUser(ctx context.Context, email, password string, emailConfirmedAt time.Time, data Metadata) (User, error) {
 	normalizedEmail, err := normalizeEmail(email)
 	if err != nil {
 		return User{}, err
@@ -151,30 +155,13 @@ func (service *Service) registerUser(ctx context.Context, email, password string
 		PasswordHash:     passwordHash,
 		CreatedAt:        service.dependencies.Now(),
 		EmailConfirmedAt: emailConfirmedAt,
+		UserMetadata:     data,
+		Provider:         EmailProvider,
 	})
 	if err != nil {
 		return User{}, fmt.Errorf("create user: %w", err)
 	}
 	return user, nil
-}
-
-// ListUsers returns a page of users, newest first. The email filter ignores case.
-func (service *Service) ListUsers(ctx context.Context, query UserQuery) (UsersPage, error) {
-	query.EmailContains = strings.ToLower(strings.TrimSpace(query.EmailContains))
-	page, err := service.dependencies.Store.ListUsers(ctx, query)
-	if err != nil {
-		return UsersPage{}, fmt.Errorf("list users: %w", err)
-	}
-	return page, nil
-}
-
-// DeleteUser removes a user and ends their sessions. Access tokens already issued stay valid
-// until they expire, as after a sign-out.
-func (service *Service) DeleteUser(ctx context.Context, id string) error {
-	if err := service.dependencies.Store.DeleteUser(ctx, id); err != nil {
-		return fmt.Errorf("delete user: %w", err)
-	}
-	return nil
 }
 
 // SignInWithPassword signs a user in. Unknown emails and wrong passwords both give ErrInvalidCredentials.
@@ -208,7 +195,7 @@ func (service *Service) SignInWithPassword(ctx context.Context, email, password 
 	if service.dependencies.EmailConfirmationRequired && storedUser.EmailConfirmedAt.IsZero() {
 		return SignedIn{}, ErrEmailNotConfirmed
 	}
-	return service.openSession(ctx, storedUser.User)
+	return service.openSession(ctx, storedUser.User, EmailProvider)
 }
 
 // upgradePasswordHash rehashes the password with the current parameters when its stored hash
@@ -266,31 +253,78 @@ func (service *Service) Refresh(ctx context.Context, refreshToken string) (Signe
 	return service.issueTokens(ctx, user, used.SessionID, now)
 }
 
-// SignOut revokes the session, so its refresh tokens stop working. Access tokens already
-// issued stay valid until they expire.
-func (service *Service) SignOut(ctx context.Context, sessionID string) error {
-	if err := service.dependencies.Store.RevokeSession(ctx, sessionID, service.dependencies.Now()); err != nil {
-		return fmt.Errorf("revoke session: %w", err)
+// SignOutScope says which sessions a sign-out ends.
+type SignOutScope string
+
+// The scopes of POST /logout.
+const (
+	// SignOutLocal ends the session of the access token.
+	SignOutLocal SignOutScope = "local"
+	// SignOutGlobal ends every session of the user.
+	SignOutGlobal SignOutScope = "global"
+	// SignOutOthers ends every session of the user but the one of the access token.
+	SignOutOthers SignOutScope = "others"
+)
+
+// SignOutScopes lists the scopes in the order error messages present them.
+var SignOutScopes = []string{string(SignOutLocal), string(SignOutGlobal), string(SignOutOthers)}
+
+// SignOut revokes the sessions scope names, so their refresh tokens stop working. Access tokens
+// already issued stay valid until they expire.
+func (service *Service) SignOut(ctx context.Context, userID, sessionID string, scope SignOutScope) error {
+	now := service.dependencies.Now()
+	var err error
+	switch scope {
+	case SignOutGlobal:
+		err = service.dependencies.Store.RevokeAllSessions(ctx, userID, now)
+	case SignOutOthers:
+		err = service.dependencies.Store.RevokeOtherSessions(ctx, userID, sessionID, now)
+	default:
+		err = service.dependencies.Store.RevokeSession(ctx, sessionID, now)
+	}
+	if err != nil {
+		return fmt.Errorf("revoke sessions: %w", err)
 	}
 	return nil
 }
 
-// CurrentUser returns the user an access token was issued to.
+// CurrentUser returns the user an access token was issued to, or ErrUserNotFound once they are
+// deleted, softly or not.
 func (service *Service) CurrentUser(ctx context.Context, userID string) (User, error) {
-	user, err := service.dependencies.Store.FindUserByID(ctx, userID)
+	return service.findActiveUser(ctx, userID)
+}
+
+// findActiveUser returns the user unless they were deleted softly, which counts as not found.
+func (service *Service) findActiveUser(ctx context.Context, userID string) (User, error) {
+	user, err := service.findUser(ctx, userID)
 	if err != nil {
-		return User{}, fmt.Errorf("find user: %w", err)
+		return User{}, err
+	}
+	if !user.DeletedAt.IsZero() {
+		return User{}, ErrUserNotFound
 	}
 	return user, nil
 }
 
-func (service *Service) openSession(ctx context.Context, user User) (SignedIn, error) {
+// openSession signs the user in with provider, or with no provider to record when the caller
+// already did, as OAuth does at the callback. A banned or deleted user gets no session.
+func (service *Service) openSession(ctx context.Context, user User, provider string) (SignedIn, error) {
 	now := service.dependencies.Now()
+	if !user.DeletedAt.IsZero() {
+		return SignedIn{}, ErrUserNotFound
+	}
+	if user.bannedAt(now) {
+		return SignedIn{}, ErrUserBanned
+	}
+	signedInUser, err := service.dependencies.Store.RecordSignIn(ctx, user.ID, provider, now)
+	if err != nil {
+		return SignedIn{}, fmt.Errorf("record sign-in: %w", err)
+	}
 	sessionID, err := service.dependencies.Store.StartSession(ctx, user.ID, now)
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("start session: %w", err)
 	}
-	return service.issueTokens(ctx, user, sessionID, now)
+	return service.issueTokens(ctx, signedInUser, sessionID, now)
 }
 
 func (service *Service) issueTokens(ctx context.Context, user User, sessionID string, now time.Time) (SignedIn, error) {
@@ -310,9 +344,11 @@ func (service *Service) issueTokens(ctx context.Context, user User, sessionID st
 	}
 
 	accessToken, err := service.dependencies.AccessTokens.Issue(accesstoken.Subject{
-		UserID:    user.ID,
-		Email:     user.Email,
-		SessionID: sessionID,
+		UserID:       user.ID,
+		Email:        user.Email,
+		SessionID:    sessionID,
+		UserMetadata: user.UserMetadata.orEmpty(),
+		AppMetadata:  user.AppMetadata.orEmpty(),
 	})
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("issue access token: %w", err)

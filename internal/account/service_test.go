@@ -183,7 +183,7 @@ func TestSignOutEndsTheSession(t *testing.T) {
 	claims, err := fixture.accessTokens.Verify(signedUp.AccessToken)
 	require.NoError(t, err)
 
-	require.NoError(t, fixture.service.SignOut(t.Context(), claims.SessionID))
+	require.NoError(t, fixture.service.SignOut(t.Context(), claims.Subject, claims.SessionID, account.SignOutLocal))
 	_, err = fixture.service.Refresh(t.Context(), signedUp.RefreshToken)
 
 	require.ErrorIs(t, err, account.ErrInvalidRefreshToken)

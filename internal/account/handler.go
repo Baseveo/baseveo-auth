@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,12 +50,20 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("POST /otp", handler.requestMagicLink)
 	router.HandleFunc("GET /authorize", handler.authorize)
 	router.HandleFunc("GET /callback", handler.callback)
+	router.HandleFunc("GET /settings", handler.settings)
 	handler.registerAdmin(router)
 }
 
 type credentialsRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+}
+
+type signUpRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+	// Data becomes the user's user_metadata.
+	Data Metadata `json:"data"`
 }
 
 type refreshRequest struct {
@@ -81,17 +91,34 @@ type magicLinkRequest struct {
 	Email string `json:"email"`
 	// CreateUser defaults to true when absent.
 	CreateUser *bool `json:"create_user"`
+	// Data becomes the user_metadata of a user created here.
+	Data Metadata `json:"data"`
 }
 
 type updateUserRequest struct {
-	Password string `json:"password"`
+	Password *string  `json:"password"`
+	Email    *string  `json:"email"`
+	Data     Metadata `json:"data"`
 }
 
 type userResponse struct {
 	ID               string     `json:"id"`
 	Email            string     `json:"email"`
+	NewEmail         *string    `json:"new_email"`
 	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 	EmailConfirmedAt *time.Time `json:"email_confirmed_at"`
+	LastSignInAt     *time.Time `json:"last_sign_in_at"`
+	BannedUntil      *time.Time `json:"banned_until"`
+	DeletedAt        *time.Time `json:"deleted_at"`
+	UserMetadata     Metadata   `json:"user_metadata"`
+	AppMetadata      Metadata   `json:"app_metadata"`
+}
+
+type settingsResponse struct {
+	Providers                 []string `json:"providers"`
+	EmailEnabled              bool     `json:"email_enabled"`
+	EmailConfirmationRequired bool     `json:"email_confirmation_required"`
 }
 
 type confirmationSentResponse struct {
@@ -116,10 +143,20 @@ func reasonOf(err error) string {
 	return ""
 }
 
-// writeCredentialsError answers the refusals of a new email and password, at sign-up and when
-// an administrator creates a user. It reports false when err is none of them.
+// writeCredentialsError answers the refusals of a new email, password or metadata, at sign-up
+// and in the administration routes. It reports false when err is none of them.
 func writeCredentialsError(writer http.ResponseWriter, err error) bool {
+	var (
+		metadataError *MetadataError
+		newEmailError *NewEmailError
+	)
 	switch {
+	case errors.As(err, &metadataError):
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+			Error: "invalid_request", Reason: metadataError.Reason, Message: metadataError.Message, Parameter: metadataError.Field,
+		})
+	case errors.As(err, &newEmailError):
+		httperror.Write(writer, http.StatusUnprocessableEntity, httperror.Response{Error: "invalid_email", Message: ErrInvalidEmail.Error(), Parameter: "new_email"})
 	case errors.Is(err, ErrInvalidEmail):
 		httperror.Write(writer, http.StatusUnprocessableEntity, httperror.Response{Error: "invalid_email", Message: ErrInvalidEmail.Error(), Parameter: "email"})
 	case errors.Is(err, ErrWeakPassword):
@@ -139,12 +176,12 @@ func writeWeakPassword(writer http.ResponseWriter, err error) {
 }
 
 func (handler *Handler) signUp(writer http.ResponseWriter, request *http.Request) {
-	var body credentialsRequest
+	var body signUpRequest
 	if !bodyDecoder.Decode(writer, request, &body) {
 		return
 	}
 
-	result, err := handler.service.SignUp(request.Context(), body.Email, body.Password)
+	result, err := handler.service.SignUp(request.Context(), body.Email, body.Password, body.Data)
 	switch {
 	case writeCredentialsError(writer, err):
 	case err != nil:
@@ -202,6 +239,11 @@ func (handler *Handler) token(writer http.ResponseWriter, request *http.Request)
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{Error: "invalid_grant", Reason: reasonOf(err), Message: err.Error()})
 	case errors.Is(err, ErrEmailNotConfirmed):
 		writeError(writer, http.StatusBadRequest, "email_not_confirmed", ErrEmailNotConfirmed.Error())
+	case errors.Is(err, ErrUserBanned):
+		writeError(writer, http.StatusForbidden, "user_banned", ErrUserBanned.Error())
+	case errors.Is(err, ErrUserNotFound):
+		// The account was deleted between the authorization code and its exchange.
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{Error: "invalid_grant", Reason: "user_not_found", Message: ErrUserNotFound.Error()})
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:
@@ -236,11 +278,26 @@ func (handler *Handler) updateUser(writer http.ResponseWriter, request *http.Req
 	if !bodyDecoder.Decode(writer, request, &body) {
 		return
 	}
+	if body.Password == nil && body.Email == nil && body.Data == nil {
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+			Error: "invalid_request", Reason: "empty_update", Message: "send at least one of password, email and data",
+			Expected: []string{"password", "email", "data"},
+		})
+		return
+	}
 
-	user, err := handler.service.ChangePassword(request.Context(), claims.Subject, claims.SessionID, body.Password)
+	user, err := handler.service.UpdateUser(request.Context(), claims.Subject, claims.SessionID, UserUpdate(body))
 	switch {
-	case errors.Is(err, ErrWeakPassword):
-		writeWeakPassword(writer, err)
+	case writeCredentialsError(writer, err):
+	case errors.Is(err, ErrEmailDisabled):
+		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())
+	case errors.Is(err, ErrTooManyEmails):
+		seconds := strconv.Itoa(int(minimumEmailInterval.Seconds()))
+		writer.Header().Set("Retry-After", seconds)
+		httperror.Write(writer, http.StatusTooManyRequests, httperror.Response{
+			Error: "rate_limited", Reason: "email_sent_recently", Parameter: "email",
+			Message: "an email change link was sent less than " + seconds + " seconds ago",
+		})
 	case errors.Is(err, ErrUserNotFound):
 		writeUnauthorized(writer, "user_not_found")
 	case err != nil:
@@ -258,14 +315,7 @@ func (handler *Handler) verify(writer http.ResponseWriter, request *http.Request
 	}
 	purpose, known := PurposeForLinkType(body.Type)
 	if !known {
-		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
-			Error:      "invalid_request",
-			Reason:     "unknown_link_type",
-			Message:    "type must be signup, recovery or magiclink",
-			Parameter:  "type",
-			Expected:   linkTypeNames,
-			Suggestion: suggest.Closest(body.Type, linkTypeNames),
-		})
+		writeUnknownLinkType(writer, body.Type)
 		return
 	}
 
@@ -291,6 +341,14 @@ func (handler *Handler) verify(writer http.ResponseWriter, request *http.Request
 	switch {
 	case errors.Is(err, ErrInvalidLink):
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{Error: "invalid_link", Reason: reasonOf(err), Message: err.Error()})
+	case errors.Is(err, ErrUserNotFound):
+		// The account the link was sent to has been deleted since.
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{Error: "invalid_link", Reason: "unknown_link", Message: ErrUnknownLink.Error()})
+	case errors.Is(err, ErrEmailTaken):
+		// Only the owner of the new address can get here, and they know it has an account.
+		httperror.Write(writer, http.StatusConflict, httperror.Response{Error: "email_taken", Message: ErrEmailTaken.Error()})
+	case errors.Is(err, ErrUserBanned):
+		writeError(writer, http.StatusForbidden, "user_banned", ErrUserBanned.Error())
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:
@@ -320,12 +378,29 @@ func (handler *Handler) requestMagicLink(writer http.ResponseWriter, request *ht
 		return
 	}
 	createUser := body.CreateUser == nil || *body.CreateUser
-	writeEmailResult(writer, request, handler.service.RequestMagicLink(request.Context(), body.Email, createUser))
+	writeEmailResult(writer, request, handler.service.RequestMagicLink(request.Context(), body.Email, createUser, body.Data))
+}
+
+// writeUnknownLinkType refuses a link type, listing the accepted ones.
+func writeUnknownLinkType(writer http.ResponseWriter, linkType string) {
+	httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+		Error:      "invalid_request",
+		Reason:     "unknown_link_type",
+		Message:    "type must be one of " + strings.Join(LinkTypeNames, ", "),
+		Parameter:  "type",
+		Expected:   LinkTypeNames,
+		Suggestion: suggest.Closest(linkType, LinkTypeNames),
+	})
 }
 
 // writeEmailResult answers 202 whether or not an email went out, so the response reveals no account.
 func writeEmailResult(writer http.ResponseWriter, request *http.Request, err error) {
+	var metadataError *MetadataError
 	switch {
+	case errors.As(err, &metadataError):
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+			Error: "invalid_request", Reason: metadataError.Reason, Message: metadataError.Message, Parameter: metadataError.Field,
+		})
 	case errors.Is(err, ErrEmailDisabled):
 		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())
 	case errors.Is(err, ErrInvalidEmail):
@@ -413,12 +488,29 @@ func (handler *Handler) signOut(writer http.ResponseWriter, request *http.Reques
 	if !authenticated {
 		return
 	}
+	scope := request.URL.Query().Get("scope")
+	if scope == "" {
+		scope = string(SignOutLocal)
+	}
+	if !slices.Contains(SignOutScopes, scope) {
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+			Error: "invalid_request", Reason: "unknown_scope", Message: "scope must be one of " + strings.Join(SignOutScopes, ", "),
+			Parameter: "scope", Expected: SignOutScopes, Suggestion: suggest.Closest(scope, SignOutScopes),
+		})
+		return
+	}
 
-	if err := handler.service.SignOut(request.Context(), claims.SessionID); err != nil {
+	if err := handler.service.SignOut(request.Context(), claims.Subject, claims.SessionID, SignOutScope(scope)); err != nil {
 		writeInternalError(writer, request, err)
 		return
 	}
 	writer.WriteHeader(http.StatusNoContent)
+}
+
+// settings tells applications which sign-in options to show. It is public: the gateway lets
+// the anon key through, and the configured providers are visible on any sign-in page anyway.
+func (handler *Handler) settings(writer http.ResponseWriter, _ *http.Request) {
+	writeJSON(writer, http.StatusOK, settingsResponse(handler.service.Settings()))
 }
 
 func (handler *Handler) authenticate(writer http.ResponseWriter, request *http.Request) (accesstoken.Claims, bool) {
@@ -452,12 +544,31 @@ func newSessionResponse(signedIn SignedIn) sessionResponse {
 }
 
 func newUserResponse(user User) userResponse {
-	response := userResponse{ID: user.ID, Email: user.Email, CreatedAt: user.CreatedAt.UTC()}
-	if !user.EmailConfirmedAt.IsZero() {
-		confirmedAt := user.EmailConfirmedAt.UTC()
-		response.EmailConfirmedAt = &confirmedAt
+	response := userResponse{
+		ID:               user.ID,
+		Email:            user.Email,
+		CreatedAt:        user.CreatedAt.UTC(),
+		UpdatedAt:        user.UpdatedAt.UTC(),
+		EmailConfirmedAt: optionalTime(user.EmailConfirmedAt),
+		LastSignInAt:     optionalTime(user.LastSignInAt),
+		BannedUntil:      optionalTime(user.BannedUntil),
+		DeletedAt:        optionalTime(user.DeletedAt),
+		UserMetadata:     user.UserMetadata.orEmpty(),
+		AppMetadata:      user.AppMetadata.orEmpty(),
+	}
+	if user.NewEmail != "" {
+		response.NewEmail = &user.NewEmail
 	}
 	return response
+}
+
+// optionalTime gives null in JSON for the zero time.
+func optionalTime(value time.Time) *time.Time {
+	if value.IsZero() {
+		return nil
+	}
+	utc := value.UTC()
+	return &utc
 }
 
 // writeUnauthorized refuses the access token. reason tells a client whether refreshing the

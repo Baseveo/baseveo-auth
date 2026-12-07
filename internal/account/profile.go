@@ -1,0 +1,131 @@
+package account
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/baseveo/baseveo-auth/internal/mail"
+)
+
+// UserUpdate is what a signed-in user changes about themselves; nil fields stay as they are.
+type UserUpdate struct {
+	Password *string
+	// Email starts an email change, confirmed by a link sent to the new address.
+	Email *string
+	// Data is merged into user_metadata.
+	Data Metadata
+}
+
+// UpdateUser applies update for a signed-in user. Every field is checked before anything
+// changes, so that a refused field leaves the account as it was.
+//
+// A new email is not applied: a link goes to the new address and a notice to the current one,
+// and the address changes when the link is used. The answer is the same whether or not another
+// account uses the new address, so that a signed-in user learns nothing about other accounts.
+func (service *Service) UpdateUser(ctx context.Context, userID, sessionID string, update UserUpdate) (User, error) {
+	current, err := service.findActiveUser(ctx, userID)
+	if err != nil {
+		return User{}, err
+	}
+
+	newEmail := ""
+	if update.Email != nil {
+		if service.dependencies.Mailer == nil {
+			return User{}, ErrEmailDisabled
+		}
+		newEmail, err = normalizeEmail(*update.Email)
+		if err != nil {
+			return User{}, err
+		}
+	}
+	if update.Password != nil {
+		if err := checkPasswordStrength(*update.Password, current.Email); err != nil {
+			return User{}, err
+		}
+	}
+	if update.Data != nil {
+		if err := current.UserMetadata.Merged(update.Data).checkSize("data"); err != nil {
+			return User{}, err
+		}
+	}
+
+	// The email change goes first: it is the one step that can still be refused, when a link
+	// was sent less than a minute ago.
+	if newEmail != "" && newEmail != current.Email {
+		if err := service.requestEmailChange(ctx, current, newEmail); err != nil {
+			return User{}, err
+		}
+	}
+	if update.Data != nil {
+		_, err := service.dependencies.Store.UpdateUser(ctx, userID, func(stored *StoredUser) error {
+			stored.UserMetadata = stored.UserMetadata.Merged(update.Data)
+			// Checked again inside the transaction: another request may have grown it meanwhile.
+			return stored.UserMetadata.checkSize("data")
+		}, service.dependencies.Now())
+		if err != nil {
+			return User{}, fmt.Errorf("update user_metadata: %w", err)
+		}
+	}
+	if update.Password != nil {
+		// A password changed together with the email keeps the change just requested.
+		if err := service.changePassword(ctx, userID, sessionID, *update.Password, update.Email == nil); err != nil {
+			return User{}, err
+		}
+	}
+	return service.findUser(ctx, userID)
+}
+
+// requestEmailChange sends a link to newEmail and a notice to the current address, and records
+// the pending address. A link sent less than a minute ago gives ErrTooManyEmails: the caller is
+// signed in and asked for it, so telling them reveals nothing.
+func (service *Service) requestEmailChange(ctx context.Context, current User, newEmail string) error {
+	issued, err := service.issueLink(ctx, current.ID, PurposeEmailChange, newEmail, true)
+	if err != nil {
+		return err
+	}
+	now := service.dependencies.Now()
+	_, err = service.dependencies.Store.UpdateUser(ctx, current.ID, func(stored *StoredUser) error {
+		stored.NewEmail = newEmail
+		return nil
+	}, now)
+	if err != nil {
+		return fmt.Errorf("record pending email: %w", err)
+	}
+	if err := service.dependencies.Mailer.Send(ctx, service.linkEmail(newEmail, PurposeEmailChange, issued)); err != nil {
+		return fmt.Errorf("send email change link: %w", err)
+	}
+	if err := service.dependencies.Mailer.Send(ctx, emailChangeNotice(current.Email, newEmail)); err != nil {
+		return fmt.Errorf("send email change notice: %w", err)
+	}
+	return nil
+}
+
+// emailChangeNotice tells the current address about a change it does not confirm, so that the
+// owner notices when someone with a stolen session moves the account away.
+func emailChangeNotice(currentEmail, newEmail string) mail.Message {
+	return mail.Message{
+		To:      currentEmail,
+		Subject: "Your email address is about to change",
+		Body: "Someone signed in to your account asked to change its email address to " + newEmail + ". " +
+			"The change happens when that address confirms it.\n\n" +
+			"If you did not ask for it, change your password now: this cancels the change and ends " +
+			"every other session.\n",
+	}
+}
+
+// Settings are what an application needs to show the right sign-in options.
+type Settings struct {
+	// Providers lists EmailProvider then the configured OAuth providers.
+	Providers                 []string
+	EmailEnabled              bool
+	EmailConfirmationRequired bool
+}
+
+// Settings returns the public settings of the service.
+func (service *Service) Settings() Settings {
+	return Settings{
+		Providers:                 append([]string{EmailProvider}, service.OAuthProviderNames()...),
+		EmailEnabled:              service.dependencies.Mailer != nil,
+		EmailConfirmationRequired: service.dependencies.EmailConfirmationRequired,
+	}
+}

@@ -199,7 +199,7 @@ func TestMalformedBodiesSayWhatIsWrongAndWhere(t *testing.T) {
 			body: `{"emial":"alice@example.com","password":"correct horse battery staple"}`,
 			expected: detailedError{
 				Error: "invalid_request", Reason: "unknown_field", Message: `unknown field "emial"`,
-				Parameter: "emial", Expected: []string{"email", "password"}, Suggestion: "email",
+				Parameter: "emial", Expected: []string{"email", "password", "data"}, Suggestion: "email",
 			},
 		},
 		{
@@ -251,8 +251,8 @@ func TestUnknownChoicesListWhatIsAccepted(t *testing.T) {
 			target: "/verify",
 			body:   `{"type":"sigup","token":"x"}`,
 			expected: detailedError{
-				Error: "invalid_request", Reason: "unknown_link_type", Message: "type must be signup, recovery or magiclink",
-				Parameter: "type", Expected: []string{"signup", "recovery", "magiclink"}, Suggestion: "signup",
+				Error: "invalid_request", Reason: "unknown_link_type", Message: "type must be one of signup, recovery, magiclink, email_change, invite",
+				Parameter: "type", Expected: []string{"signup", "recovery", "magiclink", "email_change", "invite"}, Suggestion: "signup",
 			},
 		},
 		{
@@ -356,8 +356,8 @@ func TestUnknownRoutesAndMethodsAnswerInJSON(t *testing.T) {
 		expectedAllow  string
 	}{
 		{
-			name: "unknown route", method: http.MethodGet, target: "/settings", expectedStatus: http.StatusNotFound,
-			expected: detailedError{Error: "not_found", Reason: "unknown_route", Message: "no route GET /settings"},
+			name: "unknown route", method: http.MethodGet, target: "/preferences", expectedStatus: http.StatusNotFound,
+			expected: detailedError{Error: "not_found", Reason: "unknown_route", Message: "no route GET /preferences"},
 		},
 		{
 			name: "method not accepted", method: http.MethodDelete, target: "/user", expectedStatus: http.StatusMethodNotAllowed,

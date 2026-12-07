@@ -59,7 +59,7 @@ func TestVerifyEndpointRejectsBadLinks(t *testing.T) {
 		expectedError string
 	}{
 		{name: "unknown token", body: `{"type":"signup","token":"never-issued"}`, expectedError: "invalid_link"},
-		{name: "unknown type", body: `{"type":"invite","token":"never-issued"}`, expectedError: "invalid_request"},
+		{name: "unknown type", body: `{"type":"invitation","token":"never-issued"}`, expectedError: "invalid_request"},
 	}
 
 	for _, test := range tests {

@@ -19,6 +19,9 @@ var (
 	ErrEmailDisabled       = errors.New("email sending is not configured")
 	ErrEmailNotConfirmed   = errors.New("email address not confirmed")
 	ErrInvalidLink         = errors.New("invalid, used or expired link")
+	ErrUserBanned          = errors.New("this user is banned")
+	ErrLinksDisabled       = errors.New("links need SITE_URL, which is not configured")
+	ErrInvalidLinkType     = errors.New("unknown link type")
 )
 
 // OAuth errors.
@@ -43,6 +46,8 @@ const (
 	PurposeEmailConfirmation Purpose = "email_confirmation"
 	PurposePasswordRecovery  Purpose = "password_recovery"
 	PurposeMagicLink         Purpose = "magic_link"
+	PurposeEmailChange       Purpose = "email_change"
+	PurposeInvite            Purpose = "invite"
 )
 
 // Errors a Store returns when using a refresh token.
@@ -54,11 +59,27 @@ var (
 
 // User is an account holder as other services see them.
 type User struct {
-	ID        string
-	Email     string
+	ID    string
+	Email string
+	// NewEmail is the address of a pending email change, or empty.
+	NewEmail  string
 	CreatedAt time.Time
+	UpdatedAt time.Time
 	// EmailConfirmedAt is the zero time while the user has not confirmed their address.
 	EmailConfirmedAt time.Time
+	// LastSignInAt is the zero time for a user who never opened a session.
+	LastSignInAt time.Time
+	// BannedUntil is the zero time for a user who is not banned.
+	BannedUntil time.Time
+	// DeletedAt is the zero time for a user who was not deleted softly.
+	DeletedAt    time.Time
+	UserMetadata Metadata
+	AppMetadata  Metadata
+}
+
+// bannedAt reports whether the user is banned at now.
+func (user User) bannedAt(now time.Time) bool {
+	return now.Before(user.BannedUntil)
 }
 
 // StoredUser is a user together with the hash needed to check their password.
@@ -76,17 +97,30 @@ type NewUser struct {
 	CreatedAt    time.Time
 	// EmailConfirmedAt is the zero time for a user who still has to confirm their address.
 	EmailConfirmedAt time.Time
+	UserMetadata     Metadata
+	// Provider is how the user signs up: EmailProvider or an OAuth provider's name. It starts
+	// the provider list of app_metadata.
+	Provider string
 }
 
 // NewOneTimeToken is what the store keeps for a link sent by email: its hash, never the token itself.
 type NewOneTimeToken struct {
 	Hash []byte
 	// CodeHash is the hash of the six-digit code sent in the same email as the link.
-	CodeHash  []byte
-	UserID    string
-	Purpose   Purpose
+	CodeHash []byte
+	UserID   string
+	Purpose  Purpose
+	// Email is the address an email_change token confirms; empty for the other purposes.
+	Email     string
 	CreatedAt time.Time
 	ExpiresAt time.Time
+}
+
+// UsedOneTimeToken describes a one-time token that was just marked as used.
+type UsedOneTimeToken struct {
+	UserID string
+	// Email is the address an email_change token confirms; empty for the other purposes.
+	Email string
 }
 
 // NewRefreshToken is what the store keeps for a refresh token: its hash, never the token itself.
@@ -134,7 +168,7 @@ type UsedAuthCode struct {
 	CodeChallenge string
 }
 
-// UserQuery selects a page of users, newest first.
+// UserQuery selects a page of users, newest first. Softly deleted users are left out.
 type UserQuery struct {
 	// EmailContains keeps the users whose email holds this lowercase text; empty keeps all.
 	EmailContains string
@@ -162,8 +196,22 @@ type Store interface {
 	CreateUser(ctx context.Context, newUser NewUser) (User, error)
 	// FindUserByEmail returns ErrUserNotFound when no user has this email.
 	FindUserByEmail(ctx context.Context, email string) (StoredUser, error)
-	// FindUserByID returns ErrUserNotFound when no user has this ID.
+	// FindUserByID returns ErrUserNotFound when no user has this ID, including when the ID is not
+	// a valid one. Softly deleted users are found.
 	FindUserByID(ctx context.Context, id string) (User, error)
+	// UpdateUser reads the user, lets change modify it, and writes it back with updatedAt, all in
+	// one transaction, so that concurrent updates cannot undo each other. change may set Email,
+	// NewEmail, PasswordHash, EmailConfirmedAt, BannedUntil, DeletedAt and both metadata; an error
+	// from it writes nothing and is returned as it is. UpdateUser returns ErrUserNotFound, or
+	// ErrEmailTaken when the new email belongs to another user.
+	UpdateUser(ctx context.Context, id string, change func(*StoredUser) error, updatedAt time.Time) (User, error)
+	// RecordSignIn sets the user's last sign-in time, adds provider to the providers of
+	// app_metadata unless it is empty, and returns the updated user.
+	RecordSignIn(ctx context.Context, userID, provider string, signedInAt time.Time) (User, error)
+	// DeleteIdentities unlinks every OAuth account of the user.
+	DeleteIdentities(ctx context.Context, userID string) error
+	// DeleteOneTimeTokens removes the user's unused one-time tokens of this purpose.
+	DeleteOneTimeTokens(ctx context.Context, userID string, purpose Purpose) error
 	// ListUsers returns the users the query selects, newest first, then by ID.
 	ListUsers(ctx context.Context, query UserQuery) (UsersPage, error)
 	// DeleteUser removes the user with their sessions and refresh tokens. It returns
@@ -197,13 +245,13 @@ type Store interface {
 	// was created for the user after throttleSince.
 	SaveOneTimeToken(ctx context.Context, token NewOneTimeToken, throttleSince time.Time) error
 	// UseOneTimeToken atomically marks an unused, unexpired token of this purpose as used and
-	// returns its user's ID. Any other token gives ErrLinkUsed, ErrLinkExpired or, when no token
-	// of this purpose has the hash, ErrUnknownLink; all three wrap ErrInvalidLink.
-	UseOneTimeToken(ctx context.Context, hash []byte, purpose Purpose, usedAt time.Time) (string, error)
+	// returns its user's ID and address. Any other token gives ErrLinkUsed, ErrLinkExpired or,
+	// when no token of this purpose has the hash, ErrUnknownLink; all three wrap ErrInvalidLink.
+	UseOneTimeToken(ctx context.Context, hash []byte, purpose Purpose, usedAt time.Time) (UsedOneTimeToken, error)
 	// UseOneTimeCode atomically marks the user's unused, unexpired token of this purpose as used
-	// when codeHash matches its code and fewer than maximumAttempts wrong codes were tried. Any
-	// other attempt counts as a wrong code and gives ErrInvalidLink.
-	UseOneTimeCode(ctx context.Context, userID string, purpose Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) error
+	// when codeHash matches its code and fewer than maximumAttempts wrong codes were tried, and
+	// returns the token's address. Any other attempt counts as a wrong code and gives ErrInvalidLink.
+	UseOneTimeCode(ctx context.Context, userID string, purpose Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) (string, error)
 	SaveOAuthFlow(ctx context.Context, flow OAuthFlow) error
 	// TakeOAuthFlow removes and returns the unexpired flow with this state hash, so a state works
 	// once. Any other state gives ErrInvalidOAuthState.

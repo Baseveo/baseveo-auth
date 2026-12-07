@@ -141,6 +141,10 @@ func (service *Service) FinishOAuth(ctx context.Context, state, code, providerEr
 	if err != nil {
 		return "", fail(OAuthServerError, err)
 	}
+	// The provider joins app_metadata now: the code exchange that opens the session does not know it.
+	if _, err := service.dependencies.Store.RecordSignIn(ctx, user.ID, flow.Provider, now); err != nil {
+		return "", fail(OAuthServerError, fmt.Errorf("record sign-in: %w", err))
+	}
 
 	authCode, err := service.randomToken()
 	if err != nil {
@@ -177,7 +181,7 @@ func (service *Service) ExchangeAuthCode(ctx context.Context, authCode, codeVeri
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("find user: %w", err)
 	}
-	return service.openSession(ctx, user)
+	return service.openSession(ctx, user, "")
 }
 
 // userForIdentity returns the user linked to the provider account, linking or creating one at
@@ -199,7 +203,7 @@ func (service *Service) userForIdentity(ctx context.Context, providerName string
 	var user User
 	switch {
 	case errors.Is(err, ErrUserNotFound):
-		user, err = service.createPasswordlessUser(ctx, normalizedEmail, now)
+		user, err = service.createPasswordlessUser(ctx, NewUser{Email: normalizedEmail, EmailConfirmedAt: now, Provider: providerName})
 		if err != nil {
 			return User{}, err
 		}
