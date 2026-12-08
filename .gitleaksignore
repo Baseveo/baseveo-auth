@@ -1,0 +1,4 @@
+# Findings of gitleaks that are not secrets, by fingerprint (commit:file:rule:line).
+# Test values of the configuration tests, not used anywhere else.
+2693611231cdec0f5187c32425a21b6931670227:internal/config/config_test.go:generic-api-key:15
+47a3344a2914097ed19760fa7387dd5ff52bc8e9:internal/config/config_test.go:generic-api-key:13
