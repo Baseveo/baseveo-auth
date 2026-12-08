@@ -182,7 +182,6 @@ docker stop baseveo-auth-test-db
 - MFA.
 - OAuth : fournisseur OpenID Connect générique, retour vers un schéma d'application mobile (`myapp://`), liste des identités dans `GET /user`.
 - `redirect_to` dans les liens envoyés par email, modèles d'email personnalisables, nettoyage des jetons expirés et des comptes jamais confirmés.
-- Limitation de débit : prévue dans le gateway. Sans lui, la connexion par mot de passe est exposée au bruteforce.
 
 ## Licence
 
