@@ -9,7 +9,8 @@ Baseveo's Go authentication service: sign-up, password sign-in, sessions, JWT. A
 - `make lint`: golangci-lint v2, `integration` files included
 - `make check`: lint, unit tests and build, to run before handing in a change
 - CI (`.github/workflows/check.yml`, on every push to `main` and every pull request): lint, `make test build`, then `make test-integration` on a throwaway Postgres 18
-- Release (`.github/workflows/release.yml`, on every `v*.*.*` tag): amd64 and arm64 image pushed to `ghcr.io/baseveo/baseveo-auth`, see `baseveo-docs/releasing.md`
+- DCO (`.github/workflows/dco.yml`, on every pull request): fails if a commit is not signed off by its own author; rules in `CONTRIBUTING.md` of `Baseveo/.github`
+- Release (`.github/workflows/release.yml`, on every `v*.*.*` tag): amd64 and arm64 image pushed to `ghcr.io/baseveo/baseveo-auth`
 
 ## Structure
 

@@ -2,7 +2,7 @@
 
 Baseveo authentication: sign-up and sign-in with email and password, passwordless sign-in through a link or code received by email, sign-in with Google or GitHub (OAuth), anonymous sign-in, TOTP second factor, address confirmation and password reset by email, sessions, JWT issuance and refresh, user administration.
 
-Part of Baseveo, an open source backend-as-a-service platform. Overview of the services: `baseveo-docs/architecture.md`. Security choices: `baseveo-docs/decisions/0002-tokens-and-passwords.md`, `0012-confirmation-and-reset-emails.md`, `0013-magic-links-and-codes.md`, `0014-oauth.md` and `0023-totp-mfa-and-anonymous-sign-in.md`.
+Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-service platform.
 
 ## API
 
@@ -64,7 +64,7 @@ It requires `SITE_URL` (otherwise 503 `links_disabled`), not SMTP, and does not 
 
 `POST /invite` creates a user without a password and sends them an invitation link. The link confirms the address and opens a session, and the user then chooses a password through `PUT /user`. An address already registered answers 409 `email_taken`.
 
-Access tokens are signed twice, with ML-DSA-65 and Ed25519, and are only valid if both signatures are (decision 0015): `alg` is `baseveo-ML-DSA-65-Ed25519` and `kid` names the key. A token weighs about 5 KB. Third parties can verify tokens with `baseveo-go`'s `accesstoken` package and the JWKS keys, published with type `AKP` (ML-DSA-65 then Ed25519 key in `pub`).
+Access tokens are signed twice, with ML-DSA-65 and Ed25519, and are only valid if both signatures are: `alg` is `baseveo-ML-DSA-65-Ed25519` and `kid` names the key. A token weighs about 5 KB. Third parties can verify tokens with `baseveo-go`'s `accesstoken` package and the JWKS keys, published with type `AKP` (ML-DSA-65 then Ed25519 key in `pub`).
 
 A session is `{"access_token", "token_type": "bearer", "expires_in", "expires_at", "refresh_token", "user"}`.
 
@@ -110,7 +110,7 @@ The gateway's rate limit slows mass creation. No anonymous account is purged aut
 
 ## Errors
 
-Format of decision 0016: `{"error", "message"}`, plus optional fields that only appear when they have a value: `reason` (precise case), `parameter` (body field or URL parameter involved, or `body`), `position` (character of the JSON body where parsing failed, starting at 1), `expected` (accepted values) and `suggestion` (closest accepted value).
+Error format: `{"error", "message"}`, plus optional fields that only appear when they have a value: `reason` (precise case), `parameter` (body field or URL parameter involved, or `body`), `position` (character of the JSON body where parsing failed, starting at 1), `expected` (accepted values) and `suggestion` (closest accepted value).
 
 | `error` | `reason` |
 | --- | --- |
@@ -223,4 +223,4 @@ docker stop baseveo-auth-test-db
 
 ## License
 
-Apache-2.0, see `LICENSE`. Contributions are signed off with `git commit -s` (DCO), see `baseveo-docs/CONTRIBUTING.md`.
+Apache-2.0, see `LICENSE`. Contributions are signed off with `git commit -s` (DCO), see [CONTRIBUTING.md](https://github.com/Baseveo/.github/blob/main/CONTRIBUTING.md).
