@@ -25,6 +25,7 @@ func TestAUserIsAnsweredWithEveryFieldOfDecision0018(t *testing.T) {
 		"last_sign_in_at": "2026-12-04T10:00:00Z", "banned_until": nil, "deleted_at": nil,
 		"user_metadata": map[string]any{"name": "Alice"},
 		"app_metadata":  map[string]any{"provider": "email", "providers": []any{"email"}},
+		"is_anonymous":  false, "factors": []any{},
 	}, user)
 }
 
@@ -101,7 +102,7 @@ func TestSettingsArePublic(t *testing.T) {
 	recorder := client.send(http.MethodGet, "/settings", "", "")
 
 	assert.Equal(t, http.StatusOK, recorder.Code)
-	assert.JSONEq(t, `{"providers":["email"],"email_enabled":true,"email_confirmation_required":false}`, recorder.Body.String())
+	assert.JSONEq(t, `{"providers":["email"],"email_enabled":true,"email_confirmation_required":false,"mfa_enabled":false,"anonymous_sign_in_enabled":false}`, recorder.Body.String())
 }
 
 func TestABannedUserIsToldSoAfterTheRightPassword(t *testing.T) {

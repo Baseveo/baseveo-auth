@@ -57,6 +57,22 @@ func TestVerifiedTokenCarriesTheSubject(t *testing.T) {
 	assert.Equal(t, issuedAt.Add(lifetime), token.ExpiresAt)
 }
 
+func TestVerifiedTokenCarriesTheAssuranceOfTheSession(t *testing.T) {
+	tokens := newIssuer(t, signingKey(t, 1), issuer, issuedAt)
+	subject := alice
+	subject.AAL, subject.IsAnonymous = "aal2", true
+	subject.Methods = []accesstoken.Method{{Method: "password", Timestamp: 100}, {Method: "totp", Timestamp: 200}}
+	token, err := tokens.Issue(subject)
+	require.NoError(t, err)
+
+	claims, err := tokens.Verify(token.Value)
+
+	require.NoError(t, err)
+	assert.Equal(t, "aal2", claims.AAL)
+	assert.Equal(t, subject.Methods, claims.AMR)
+	assert.True(t, claims.IsAnonymous)
+}
+
 func TestIssuedTokensUseTheHybridSignature(t *testing.T) {
 	key := signingKey(t, 1)
 	token, err := newIssuer(t, key, issuer, issuedAt).Issue(alice)

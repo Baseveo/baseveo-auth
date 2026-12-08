@@ -101,6 +101,8 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "OAuth without site URL", values: withOAuth(map[string]string{"SITE_URL": ""}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
 		{name: "relative additional redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "https://app.example.com, /mobile"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS must hold absolute http or https URLs"},
 		{name: "custom scheme redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "myapp://callback"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS must hold absolute http or https URLs"},
+		{name: "short MFA key", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "MFA_ENCRYPTION_KEY": "c2hvcnQ="}, expectedProblem: "MFA_ENCRYPTION_KEY: encryption key must be 32 bytes encoded in base64 (generate one with: auth generate-mfa-key)"},
+		{name: "unparsable anonymous sign-in flag", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "ANONYMOUS_SIGN_IN_ENABLED": "maybe"}, expectedProblem: "ANONYMOUS_SIGN_IN_ENABLED must be true or false"},
 	}
 
 	for _, test := range tests {
@@ -205,4 +207,17 @@ func TestLoadReadsThePublicKeysStillAccepted(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, settings.OtherPublicKeys, 1)
 	assert.Equal(t, previousPublicKey, settings.OtherPublicKeys[0].Encode())
+}
+
+func TestLoadReadsTheMFAKeyAndAnonymousSignIn(t *testing.T) {
+	lookup := environment(map[string]string{
+		"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret,
+		"MFA_ENCRYPTION_KEY": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "ANONYMOUS_SIGN_IN_ENABLED": "true",
+	})
+
+	settings, err := config.Load(lookup)
+
+	require.NoError(t, err)
+	assert.NotNil(t, settings.MFAKey)
+	assert.True(t, settings.AnonymousSignInEnabled)
 }

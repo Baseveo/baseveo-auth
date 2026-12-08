@@ -18,6 +18,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
 	"github.com/baseveo/baseveo-auth/internal/account"
 	"github.com/baseveo/baseveo-auth/internal/config"
+	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/health"
 	"github.com/baseveo/baseveo-auth/internal/mail"
 	"github.com/baseveo/baseveo-auth/internal/oauth"
@@ -48,6 +49,19 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "generate-signing-key" {
 		if err := accesstoken.WriteNewKey(os.Stdout, rand.Reader); err != nil {
 			slog.Error("generate signing key", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// "auth generate-mfa-key" prints a new MFA_ENCRYPTION_KEY (decision 0023).
+	if len(os.Args) == 2 && os.Args[1] == "generate-mfa-key" {
+		key, err := encryption.GenerateKey(rand.Reader)
+		if err != nil {
+			slog.Error("generate MFA key", "error", err)
+			os.Exit(1)
+		}
+		if _, err := fmt.Println(key); err != nil {
+			slog.Error("print MFA key", "error", err)
 			os.Exit(1)
 		}
 		return
@@ -84,12 +98,19 @@ func run() error {
 		return fmt.Errorf("create access token issuer: %w", err)
 	}
 	dependencies := account.Dependencies{
-		Store:                postgres.NewStore(pool),
-		PasswordHasher:       password.NewHasher(password.RecommendedParameters, rand.Reader, maximumConcurrentHashes),
-		AccessTokens:         accessTokens,
-		RefreshTokenLifetime: settings.RefreshTokenLifetime,
-		Now:                  time.Now,
-		Random:               rand.Reader,
+		Store:                  postgres.NewStore(pool),
+		PasswordHasher:         password.NewHasher(password.RecommendedParameters, rand.Reader, maximumConcurrentHashes),
+		AccessTokens:           accessTokens,
+		RefreshTokenLifetime:   settings.RefreshTokenLifetime,
+		Now:                    time.Now,
+		Random:                 rand.Reader,
+		AnonymousSignInEnabled: settings.AnonymousSignInEnabled,
+	}
+	// Assigned only when set: a nil *encryption.Key inside the interface would not compare to nil.
+	if settings.MFAKey != nil {
+		dependencies.FactorKey = settings.MFAKey
+	} else {
+		slog.Warn("MFA_ENCRYPTION_KEY is not set: second factors are off")
 	}
 	if settings.Email != nil {
 		emails := mail.NewBackground(mail.NewSMTPSender(settings.Email.SMTP, time.Now, rand.Reader), emailTimeout)

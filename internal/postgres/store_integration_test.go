@@ -48,9 +48,17 @@ func createUserWithSession(t *testing.T, store *postgres.Store) (account.User, s
 	t.Helper()
 	user, err := store.CreateUser(t.Context(), account.NewUser{Email: "alice@example.com", PasswordHash: "hash", CreatedAt: now})
 	require.NoError(t, err)
-	sessionID, err := store.StartSession(t.Context(), user.ID, now)
+	session, err := store.StartSession(t.Context(), account.NewSession{UserID: user.ID, CreatedAt: now, Method: account.MethodPassword})
 	require.NoError(t, err)
-	return user, sessionID
+	return user, session.ID
+}
+
+// startSession opens another session of the user and returns its ID.
+func startSession(t *testing.T, store *postgres.Store, userID string) string {
+	t.Helper()
+	session, err := store.StartSession(t.Context(), account.NewSession{UserID: userID, CreatedAt: now, Method: account.MethodPassword})
+	require.NoError(t, err)
+	return session.ID
 }
 
 func saveRefreshToken(t *testing.T, store *postgres.Store, sessionID, token string) []byte {
@@ -120,11 +128,15 @@ func TestRefreshTokenCanBeUsedOnlyOnce(t *testing.T) {
 
 	require.NoError(t, firstErr)
 	assert.Equal(t, account.UsedRefreshToken{
-		SessionID: sessionID, UserID: user.ID, ExpiresAt: first.ExpiresAt, SessionRevoked: false,
+		Session: account.Session{
+			ID: sessionID, AAL: account.AAL1,
+			Methods: []account.AuthenticationMethod{{Method: account.MethodPassword, Timestamp: now}},
+		},
+		UserID: user.ID, ExpiresAt: first.ExpiresAt, SessionRevoked: false,
 	}, first)
 	assert.True(t, now.Add(time.Hour).Equal(first.ExpiresAt))
 	require.ErrorIs(t, secondErr, account.ErrRefreshTokenReused)
-	assert.Equal(t, sessionID, second.SessionID)
+	assert.Equal(t, sessionID, second.Session.ID)
 }
 
 func TestUnknownRefreshTokenIsNotFound(t *testing.T) {
@@ -351,8 +363,7 @@ func TestSaveOneTimeTokenThrottlesAndReplacesEarlierTokens(t *testing.T) {
 func TestUpdatePasswordAndRevokeOtherSessions(t *testing.T) {
 	store := newStore(t)
 	user, keptSessionID := createUserWithSession(t, store)
-	otherSessionID, err := store.StartSession(t.Context(), user.ID, now)
-	require.NoError(t, err)
+	otherSessionID := startSession(t, store, user.ID)
 	keptHash := saveRefreshToken(t, store, keptSessionID, "kept")
 	otherHash := saveRefreshToken(t, store, otherSessionID, "other")
 
@@ -476,8 +487,7 @@ func TestOneTimeCodeStopsWorkingAfterTheMaximumOfWrongAttempts(t *testing.T) {
 func TestRevokeAllSessionsEndsEverySessionOfTheUser(t *testing.T) {
 	store := newStore(t)
 	user, firstSessionID := createUserWithSession(t, store)
-	secondSessionID, err := store.StartSession(t.Context(), user.ID, now)
-	require.NoError(t, err)
+	secondSessionID := startSession(t, store, user.ID)
 	firstHash := saveRefreshToken(t, store, firstSessionID, "first")
 	secondHash := saveRefreshToken(t, store, secondSessionID, "second")
 

@@ -59,7 +59,8 @@ var (
 
 // User is an account holder as other services see them.
 type User struct {
-	ID    string
+	ID string
+	// Email is empty for an anonymous user.
 	Email string
 	// NewEmail is the address of a pending email change, or empty.
 	NewEmail  string
@@ -75,6 +76,56 @@ type User struct {
 	DeletedAt    time.Time
 	UserMetadata Metadata
 	AppMetadata  Metadata
+	// IsAnonymous is true for a user who signed in anonymously and has not given an address yet.
+	IsAnonymous bool
+	// Factors are the user's second factors, oldest first.
+	Factors []Factor
+}
+
+// hasVerifiedFactor reports whether the user can reach aal2.
+func (user User) hasVerifiedFactor() bool {
+	for _, factor := range user.Factors {
+		if factor.Status == FactorVerified {
+			return true
+		}
+	}
+	return false
+}
+
+// Authenticator assurance levels of a session (decision 0023).
+const (
+	AAL1 = "aal1"
+	AAL2 = "aal2"
+)
+
+// Authentication methods, as the amr claim names them.
+const (
+	MethodPassword  = "password"
+	MethodOTP       = "otp"
+	MethodMagicLink = "magiclink"
+	MethodOAuth     = "oauth"
+	MethodAnonymous = "anonymous"
+	MethodTOTP      = "totp"
+)
+
+// AuthenticationMethod is one way the user proved who they are in a session, and when.
+type AuthenticationMethod struct {
+	Method    string
+	Timestamp time.Time
+}
+
+// Session is what a session knows of how its user authenticated.
+type Session struct {
+	ID      string
+	AAL     string
+	Methods []AuthenticationMethod
+}
+
+// NewSession opens a session after a first authentication.
+type NewSession struct {
+	UserID    string
+	CreatedAt time.Time
+	Method    string
 }
 
 // bannedAt reports whether the user is banned at now.
@@ -91,6 +142,7 @@ type StoredUser struct {
 
 // NewUser holds what is needed to register a user. Email is already normalised.
 type NewUser struct {
+	// Email is empty for an anonymous user.
 	Email string
 	// PasswordHash is empty for a user who signs in only with email links.
 	PasswordHash string
@@ -101,6 +153,8 @@ type NewUser struct {
 	// Provider is how the user signs up: EmailProvider or an OAuth provider's name. It starts
 	// the provider list of app_metadata.
 	Provider string
+	// IsAnonymous creates a user without address or password.
+	IsAnonymous bool
 }
 
 // NewOneTimeToken is what the store keeps for a link sent by email: its hash, never the token itself.
@@ -172,8 +226,10 @@ type UsedAuthCode struct {
 type UserQuery struct {
 	// EmailContains keeps the users whose email holds this lowercase text; empty keeps all.
 	EmailContains string
-	Limit         int
-	Offset        int
+	// Anonymous keeps only anonymous users when true, only the others when false; nil keeps all.
+	Anonymous *bool
+	Limit     int
+	Offset    int
 }
 
 // UsersPage is one page of users with the number of users the query matches in all.
@@ -184,7 +240,7 @@ type UsersPage struct {
 
 // UsedRefreshToken describes a refresh token that was just marked as used.
 type UsedRefreshToken struct {
-	SessionID      string
+	Session        Session
 	UserID         string
 	ExpiresAt      time.Time
 	SessionRevoked bool
@@ -217,8 +273,11 @@ type Store interface {
 	// DeleteUser removes the user with their sessions and refresh tokens. It returns
 	// ErrUserNotFound when no user has this ID, including when the ID is not a valid one.
 	DeleteUser(ctx context.Context, id string) error
-	// StartSession opens a session for the user and returns its ID.
-	StartSession(ctx context.Context, userID string, createdAt time.Time) (string, error)
+	// StartSession opens a session at aal1 and returns it.
+	StartSession(ctx context.Context, session NewSession) (Session, error)
+	// ElevateSession raises the session to aal2 and adds method to its methods. It returns
+	// ErrSessionNotFound for an unknown or revoked session.
+	ElevateSession(ctx context.Context, sessionID string, method AuthenticationMethod) (Session, error)
 	SaveRefreshToken(ctx context.Context, token NewRefreshToken) error
 	// UseRefreshToken atomically marks the token as used, so two concurrent calls cannot both
 	// succeed. It returns ErrRefreshTokenNotFound for an unknown hash, and ErrRefreshTokenReused,
@@ -265,4 +324,5 @@ type Store interface {
 	// UseAuthCode atomically marks an unused, unexpired authorization code as used. Any other
 	// code gives ErrInvalidAuthCode.
 	UseAuthCode(ctx context.Context, hash []byte, usedAt time.Time) (UsedAuthCode, error)
+	FactorStore
 }

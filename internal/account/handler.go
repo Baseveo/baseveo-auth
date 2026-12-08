@@ -51,6 +51,8 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("GET /authorize", handler.authorize)
 	router.HandleFunc("GET /callback", handler.callback)
 	router.HandleFunc("GET /settings", handler.settings)
+	router.HandleFunc("POST /anonymous", handler.signInAnonymously)
+	handler.registerFactors(router)
 	handler.registerAdmin(router)
 }
 
@@ -102,23 +104,28 @@ type updateUserRequest struct {
 }
 
 type userResponse struct {
-	ID               string     `json:"id"`
-	Email            string     `json:"email"`
-	NewEmail         *string    `json:"new_email"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
-	EmailConfirmedAt *time.Time `json:"email_confirmed_at"`
-	LastSignInAt     *time.Time `json:"last_sign_in_at"`
-	BannedUntil      *time.Time `json:"banned_until"`
-	DeletedAt        *time.Time `json:"deleted_at"`
-	UserMetadata     Metadata   `json:"user_metadata"`
-	AppMetadata      Metadata   `json:"app_metadata"`
+	ID string `json:"id"`
+	// Email is null for an anonymous user.
+	Email            *string          `json:"email"`
+	NewEmail         *string          `json:"new_email"`
+	CreatedAt        time.Time        `json:"created_at"`
+	UpdatedAt        time.Time        `json:"updated_at"`
+	EmailConfirmedAt *time.Time       `json:"email_confirmed_at"`
+	LastSignInAt     *time.Time       `json:"last_sign_in_at"`
+	BannedUntil      *time.Time       `json:"banned_until"`
+	DeletedAt        *time.Time       `json:"deleted_at"`
+	UserMetadata     Metadata         `json:"user_metadata"`
+	AppMetadata      Metadata         `json:"app_metadata"`
+	IsAnonymous      bool             `json:"is_anonymous"`
+	Factors          []factorResponse `json:"factors"`
 }
 
 type settingsResponse struct {
 	Providers                 []string `json:"providers"`
 	EmailEnabled              bool     `json:"email_enabled"`
 	EmailConfirmationRequired bool     `json:"email_confirmation_required"`
+	MFAEnabled                bool     `json:"mfa_enabled"`
+	AnonymousSignInEnabled    bool     `json:"anonymous_sign_in_enabled"`
 }
 
 type confirmationSentResponse struct {
@@ -286,9 +293,15 @@ func (handler *Handler) updateUser(writer http.ResponseWriter, request *http.Req
 		return
 	}
 
-	user, err := handler.service.UpdateUser(request.Context(), claims.Subject, claims.SessionID, UserUpdate(body))
+	user, err := handler.service.UpdateUser(request.Context(), callerOf(claims), UserUpdate(body))
 	switch {
 	case writeCredentialsError(writer, err):
+	case errors.Is(err, ErrInsufficientAAL):
+		writeInsufficientAAL(writer)
+	case errors.Is(err, ErrAnonymousUser):
+		httperror.Write(writer, http.StatusUnprocessableEntity, httperror.Response{
+			Error: "anonymous_user", Message: "give an email address and confirm it before choosing a password", Parameter: "password",
+		})
 	case errors.Is(err, ErrEmailDisabled):
 		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())
 	case errors.Is(err, ErrTooManyEmails):
@@ -546,7 +559,6 @@ func newSessionResponse(signedIn SignedIn) sessionResponse {
 func newUserResponse(user User) userResponse {
 	response := userResponse{
 		ID:               user.ID,
-		Email:            user.Email,
 		CreatedAt:        user.CreatedAt.UTC(),
 		UpdatedAt:        user.UpdatedAt.UTC(),
 		EmailConfirmedAt: optionalTime(user.EmailConfirmedAt),
@@ -555,6 +567,14 @@ func newUserResponse(user User) userResponse {
 		DeletedAt:        optionalTime(user.DeletedAt),
 		UserMetadata:     user.UserMetadata.orEmpty(),
 		AppMetadata:      user.AppMetadata.orEmpty(),
+		IsAnonymous:      user.IsAnonymous,
+		Factors:          make([]factorResponse, len(user.Factors)),
+	}
+	for index, factor := range user.Factors {
+		response.Factors[index] = newFactorResponse(factor)
+	}
+	if user.Email != "" {
+		response.Email = &user.Email
 	}
 	if user.NewEmail != "" {
 		response.NewEmail = &user.NewEmail

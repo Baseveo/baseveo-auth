@@ -30,25 +30,46 @@ func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
-// userColumns are the columns scanUser reads, in its order.
+// userColumns are the columns scanUser reads, in its order. The factors come along as a JSON
+// array, so that every query that reads a user reads them too; the queries name the table
+// users, without an alias.
 const userColumns = `id::text, email, password_hash, created_at, updated_at, email_confirmed_at,
-	last_sign_in_at, banned_until, deleted_at, new_email, user_metadata, app_metadata`
+	last_sign_in_at, banned_until, deleted_at, new_email, user_metadata, app_metadata, is_anonymous,
+	coalesce((
+		SELECT jsonb_agg(jsonb_build_object(
+			'id', factor.id, 'friendly_name', factor.friendly_name, 'factor_type', factor.factor_type,
+			'status', factor.status, 'created_at', factor.created_at, 'updated_at', factor.updated_at
+		) ORDER BY factor.created_at, factor.id)
+		FROM auth.mfa_factors AS factor
+		WHERE factor.user_id = users.id
+	), '[]')`
+
+// factorJSON is a factor as userColumns reads it.
+type factorJSON struct {
+	ID           string    `json:"id"`
+	FriendlyName string    `json:"friendly_name"`
+	Type         string    `json:"factor_type"`
+	Status       string    `json:"status"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
 
 // scanUser reads a row of userColumns.
 func scanUser(row pgx.Row, extra ...any) (account.StoredUser, error) {
 	var (
 		user                                                   account.StoredUser
-		passwordHash, newEmail                                 *string
+		email, passwordHash, newEmail                          *string
 		emailConfirmedAt, lastSignInAt, bannedUntil, deletedAt *time.Time
-		userMetadata, appMetadata                              []byte
+		userMetadata, appMetadata, factors                     []byte
 	)
 	destinations := append([]any{
-		&user.ID, &user.Email, &passwordHash, &user.CreatedAt, &user.UpdatedAt, &emailConfirmedAt,
-		&lastSignInAt, &bannedUntil, &deletedAt, &newEmail, &userMetadata, &appMetadata,
+		&user.ID, &email, &passwordHash, &user.CreatedAt, &user.UpdatedAt, &emailConfirmedAt,
+		&lastSignInAt, &bannedUntil, &deletedAt, &newEmail, &userMetadata, &appMetadata, &user.IsAnonymous, &factors,
 	}, extra...)
 	if err := row.Scan(destinations...); err != nil {
 		return account.StoredUser{}, err
 	}
+	user.Email = stringOrEmpty(email)
 	user.PasswordHash = stringOrEmpty(passwordHash)
 	user.NewEmail = stringOrEmpty(newEmail)
 	user.EmailConfirmedAt = timeOrZero(emailConfirmedAt)
@@ -60,6 +81,13 @@ func scanUser(row pgx.Row, extra ...any) (account.StoredUser, error) {
 	}
 	if err := json.Unmarshal(appMetadata, &user.AppMetadata); err != nil {
 		return account.StoredUser{}, fmt.Errorf("read app_metadata: %w", err)
+	}
+	var readFactors []factorJSON
+	if err := json.Unmarshal(factors, &readFactors); err != nil {
+		return account.StoredUser{}, fmt.Errorf("read factors: %w", err)
+	}
+	for _, factor := range readFactors {
+		user.Factors = append(user.Factors, account.Factor(factor))
 	}
 	return user, nil
 }
@@ -96,11 +124,11 @@ func (store *Store) CreateUser(ctx context.Context, newUser account.NewUser) (ac
 		return account.User{}, err
 	}
 	stored, err := scanUser(store.pool.QueryRow(ctx, `
-		INSERT INTO auth.users (email, password_hash, created_at, updated_at, email_confirmed_at, user_metadata, app_metadata)
-		VALUES ($1, $2, $3, $3, $4, $5::jsonb, jsonb_build_object('provider', $6::text, 'providers', jsonb_build_array($6::text)))
+		INSERT INTO auth.users (email, password_hash, created_at, updated_at, email_confirmed_at, user_metadata, app_metadata, is_anonymous)
+		VALUES ($1, $2, $3, $3, $4, $5::jsonb, jsonb_build_object('provider', $6::text, 'providers', jsonb_build_array($6::text)), $7)
 		RETURNING `+userColumns,
-		newUser.Email, nullableString(newUser.PasswordHash), newUser.CreatedAt, nullableTime(newUser.EmailConfirmedAt),
-		userMetadata, newUser.Provider,
+		nullableString(newUser.Email), nullableString(newUser.PasswordHash), newUser.CreatedAt, nullableTime(newUser.EmailConfirmedAt),
+		userMetadata, newUser.Provider, newUser.IsAnonymous,
 	))
 	if isUniqueViolation(err) {
 		return account.User{}, account.ErrEmailTaken
@@ -161,11 +189,11 @@ func (store *Store) UpdateUser(ctx context.Context, id string, change func(*acco
 		written, err := scanUser(transaction.QueryRow(ctx, `
 			UPDATE auth.users
 			SET email = $2, new_email = $3, password_hash = $4, email_confirmed_at = $5, banned_until = $6,
-				deleted_at = $7, user_metadata = $8::jsonb, app_metadata = $9::jsonb, updated_at = $10
+				deleted_at = $7, user_metadata = $8::jsonb, app_metadata = $9::jsonb, updated_at = $10, is_anonymous = $11
 			WHERE id = $1::uuid
 			RETURNING `+userColumns,
-			id, user.Email, nullableString(user.NewEmail), nullableString(user.PasswordHash), nullableTime(user.EmailConfirmedAt),
-			nullableTime(user.BannedUntil), nullableTime(user.DeletedAt), userMetadata, appMetadata, updatedAt,
+			id, nullableString(user.Email), nullableString(user.NewEmail), nullableString(user.PasswordHash), nullableTime(user.EmailConfirmedAt),
+			nullableTime(user.BannedUntil), nullableTime(user.DeletedAt), userMetadata, appMetadata, updatedAt, user.IsAnonymous,
 		))
 		if isUniqueViolation(err) {
 			return account.ErrEmailTaken
@@ -235,10 +263,10 @@ func (store *Store) ListUsers(ctx context.Context, query account.UserQuery) (acc
 	rows, err := store.pool.Query(ctx, `
 		SELECT `+userColumns+`, count(*) OVER ()
 		FROM auth.users
-		WHERE deleted_at IS NULL AND ($1 = '' OR strpos(email, $1) > 0)
+		WHERE deleted_at IS NULL AND ($1 = '' OR strpos(email, $1) > 0) AND ($4::boolean IS NULL OR is_anonymous = $4)
 		ORDER BY created_at DESC, id
 		LIMIT $2 OFFSET $3`,
-		query.EmailContains, query.Limit, query.Offset,
+		query.EmailContains, query.Limit, query.Offset, query.Anonymous,
 	)
 	if err != nil {
 		return account.UsersPage{}, fmt.Errorf("select users: %w", err)
@@ -258,8 +286,9 @@ func (store *Store) ListUsers(ctx context.Context, query account.UserQuery) (acc
 	if len(page.Users) == 0 && query.Offset > 0 {
 		// Past the last page the window count is missing: count on its own.
 		err := store.pool.QueryRow(ctx, `
-			SELECT count(*) FROM auth.users WHERE deleted_at IS NULL AND ($1 = '' OR strpos(email, $1) > 0)`,
-			query.EmailContains,
+			SELECT count(*) FROM auth.users
+			WHERE deleted_at IS NULL AND ($1 = '' OR strpos(email, $1) > 0) AND ($2::boolean IS NULL OR is_anonymous = $2)`,
+			query.EmailContains, query.Anonymous,
 		).Scan(&page.Total)
 		if err != nil {
 			return account.UsersPage{}, fmt.Errorf("count users: %w", err)
@@ -283,19 +312,82 @@ func (store *Store) DeleteUser(ctx context.Context, id string) error {
 	return nil
 }
 
-// StartSession opens a session and returns its ID.
-func (store *Store) StartSession(ctx context.Context, userID string, createdAt time.Time) (string, error) {
-	var sessionID string
-	err := store.pool.QueryRow(ctx, `
-		INSERT INTO auth.sessions (user_id, created_at)
-		VALUES ($1::uuid, $2)
-		RETURNING id::text`,
-		userID, createdAt,
-	).Scan(&sessionID)
-	if err != nil {
-		return "", fmt.Errorf("insert session: %w", err)
+// sessionMethod is an entry of auth.sessions.authentication_methods.
+type sessionMethod struct {
+	Method    string `json:"method"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+// readSessionMethods decodes authentication_methods.
+func readSessionMethods(encoded []byte) ([]account.AuthenticationMethod, error) {
+	var stored []sessionMethod
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		return nil, fmt.Errorf("read authentication methods: %w", err)
 	}
-	return sessionID, nil
+	methods := make([]account.AuthenticationMethod, len(stored))
+	for index, method := range stored {
+		methods[index] = account.AuthenticationMethod{Method: method.Method, Timestamp: time.Unix(method.Timestamp, 0).UTC()}
+	}
+	return methods, nil
+}
+
+// encodeSessionMethod encodes one entry of authentication_methods.
+func encodeSessionMethod(method account.AuthenticationMethod) (string, error) {
+	encoded, err := json.Marshal(sessionMethod{Method: method.Method, Timestamp: method.Timestamp.Unix()})
+	if err != nil {
+		return "", fmt.Errorf("encode authentication method: %w", err)
+	}
+	return string(encoded), nil
+}
+
+// StartSession opens a session at aal1 and returns it.
+func (store *Store) StartSession(ctx context.Context, newSession account.NewSession) (account.Session, error) {
+	method, err := encodeSessionMethod(account.AuthenticationMethod{Method: newSession.Method, Timestamp: newSession.CreatedAt})
+	if err != nil {
+		return account.Session{}, err
+	}
+	session := account.Session{AAL: account.AAL1}
+	var methods []byte
+	err = store.pool.QueryRow(ctx, `
+		INSERT INTO auth.sessions (user_id, created_at, aal, authentication_methods)
+		VALUES ($1::uuid, $2, 'aal1', jsonb_build_array($3::jsonb))
+		RETURNING id::text, authentication_methods`,
+		newSession.UserID, newSession.CreatedAt, method,
+	).Scan(&session.ID, &methods)
+	if err != nil {
+		return account.Session{}, fmt.Errorf("insert session: %w", err)
+	}
+	if session.Methods, err = readSessionMethods(methods); err != nil {
+		return account.Session{}, err
+	}
+	return session, nil
+}
+
+// ElevateSession raises an open session to aal2 and appends method to its methods.
+func (store *Store) ElevateSession(ctx context.Context, sessionID string, method account.AuthenticationMethod) (account.Session, error) {
+	encoded, err := encodeSessionMethod(method)
+	if err != nil {
+		return account.Session{}, err
+	}
+	session := account.Session{ID: sessionID}
+	var methods []byte
+	err = store.pool.QueryRow(ctx, `
+		UPDATE auth.sessions
+		SET aal = 'aal2', authentication_methods = authentication_methods || jsonb_build_array($2::jsonb)
+		WHERE id = $1::uuid AND revoked_at IS NULL
+		RETURNING aal, authentication_methods`,
+		sessionID, encoded,
+	).Scan(&session.AAL, &methods)
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidID(err) {
+		return account.Session{}, account.ErrSessionNotFound
+	}
+	if err != nil {
+		return account.Session{}, fmt.Errorf("elevate session: %w", err)
+	}
+	if session.Methods, err = readSessionMethods(methods); err != nil {
+		return account.Session{}, err
+	}
+	return session, nil
 }
 
 // SaveRefreshToken stores the hash of a new refresh token.
@@ -314,7 +406,10 @@ func (store *Store) SaveRefreshToken(ctx context.Context, token account.NewRefre
 // UseRefreshToken marks the token as used in a single UPDATE, so that of two concurrent
 // requests with the same token only one can succeed.
 func (store *Store) UseRefreshToken(ctx context.Context, hash []byte, usedAt time.Time) (account.UsedRefreshToken, error) {
-	var used account.UsedRefreshToken
+	var (
+		used    account.UsedRefreshToken
+		methods []byte
+	)
 	err := store.pool.QueryRow(ctx, `
 		UPDATE auth.refresh_tokens AS token
 		SET used_at = $2
@@ -322,10 +417,14 @@ func (store *Store) UseRefreshToken(ctx context.Context, hash []byte, usedAt tim
 		WHERE token.token_hash = $1
 		  AND token.used_at IS NULL
 		  AND session.id = token.session_id
-		RETURNING token.session_id::text, session.user_id::text, token.expires_at, session.revoked_at IS NOT NULL`,
+		RETURNING token.session_id::text, session.aal, session.authentication_methods, session.user_id::text,
+			token.expires_at, session.revoked_at IS NOT NULL`,
 		hash, usedAt,
-	).Scan(&used.SessionID, &used.UserID, &used.ExpiresAt, &used.SessionRevoked)
+	).Scan(&used.Session.ID, &used.Session.AAL, &methods, &used.UserID, &used.ExpiresAt, &used.SessionRevoked)
 	if err == nil {
+		if used.Session.Methods, err = readSessionMethods(methods); err != nil {
+			return account.UsedRefreshToken{}, err
+		}
 		return used, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -335,7 +434,7 @@ func (store *Store) UseRefreshToken(ctx context.Context, hash []byte, usedAt tim
 	// Nothing updated: the token is either unknown or already used.
 	err = store.pool.QueryRow(ctx,
 		"SELECT session_id::text FROM auth.refresh_tokens WHERE token_hash = $1", hash,
-	).Scan(&used.SessionID)
+	).Scan(&used.Session.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return account.UsedRefreshToken{}, account.ErrRefreshTokenNotFound
 	}

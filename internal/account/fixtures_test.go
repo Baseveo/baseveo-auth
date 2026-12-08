@@ -164,6 +164,8 @@ type memoryStore struct {
 	refreshTokens map[string]*memoryRefreshToken
 	oneTimeTokens map[string]*memoryOneTimeToken
 	oauth         memoryOAuth
+	factors       map[string]*account.StoredFactor
+	challenges    map[string]*memoryChallenge
 }
 
 type memoryOneTimeToken struct {
@@ -180,6 +182,12 @@ type memoryOneTimeToken struct {
 type memorySession struct {
 	userID  string
 	revoked bool
+	aal     string
+	methods []account.AuthenticationMethod
+}
+
+func (session *memorySession) describe(id string) account.Session {
+	return account.Session{ID: id, AAL: session.aal, Methods: slices.Clone(session.methods)}
 }
 
 type memoryRefreshToken struct {
@@ -195,6 +203,8 @@ func newMemoryStore() *memoryStore {
 		refreshTokens: map[string]*memoryRefreshToken{},
 		oneTimeTokens: map[string]*memoryOneTimeToken{},
 		oauth:         newMemoryOAuth(),
+		factors:       map[string]*account.StoredFactor{},
+		challenges:    map[string]*memoryChallenge{},
 	}
 }
 
@@ -214,12 +224,12 @@ func (store *memoryStore) CreateUser(_ context.Context, newUser account.NewUser)
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	for _, existing := range store.users {
-		if existing.Email == newUser.Email {
+		if newUser.Email != "" && existing.Email == newUser.Email {
 			return account.User{}, account.ErrEmailTaken
 		}
 	}
 	user := account.User{
-		ID: store.newID(), Email: newUser.Email, CreatedAt: newUser.CreatedAt, UpdatedAt: newUser.CreatedAt,
+		ID: store.newID(), Email: newUser.Email, IsAnonymous: newUser.IsAnonymous, CreatedAt: newUser.CreatedAt, UpdatedAt: newUser.CreatedAt,
 		EmailConfirmedAt: newUser.EmailConfirmedAt, UserMetadata: account.Metadata{}.Merged(newUser.UserMetadata),
 		AppMetadata: account.Metadata{
 			"provider":  json.RawMessage(`"` + newUser.Provider + `"`),
@@ -241,7 +251,7 @@ func (store *memoryStore) UpdateUser(_ context.Context, id string, change func(*
 		return account.User{}, err
 	}
 	for otherID, other := range store.users {
-		if otherID != id && other.Email == user.Email {
+		if otherID != id && user.Email != "" && other.Email == user.Email {
 			return account.User{}, account.ErrEmailTaken
 		}
 	}
@@ -302,7 +312,7 @@ func (store *memoryStore) FindUserByEmail(_ context.Context, email string) (acco
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	for _, user := range store.users {
-		if user.Email == email {
+		if email != "" && user.Email == email {
 			return user, nil
 		}
 	}
@@ -324,7 +334,8 @@ func (store *memoryStore) ListUsers(_ context.Context, query account.UserQuery) 
 	defer store.mutex.Unlock()
 	var matched []account.User
 	for _, user := range store.users {
-		if user.DeletedAt.IsZero() && strings.Contains(user.Email, query.EmailContains) {
+		anonymousMatches := query.Anonymous == nil || *query.Anonymous == user.IsAnonymous
+		if user.DeletedAt.IsZero() && strings.Contains(user.Email, query.EmailContains) && anonymousMatches {
 			matched = append(matched, user.User)
 		}
 	}
@@ -361,12 +372,28 @@ func (store *memoryStore) DeleteUser(_ context.Context, id string) error {
 	return nil
 }
 
-func (store *memoryStore) StartSession(_ context.Context, userID string, _ time.Time) (string, error) {
+func (store *memoryStore) StartSession(_ context.Context, newSession account.NewSession) (account.Session, error) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	sessionID := store.newID()
-	store.sessions[sessionID] = &memorySession{userID: userID}
-	return sessionID, nil
+	session := &memorySession{
+		userID: newSession.UserID, aal: account.AAL1,
+		methods: []account.AuthenticationMethod{{Method: newSession.Method, Timestamp: newSession.CreatedAt}},
+	}
+	store.sessions[sessionID] = session
+	return session.describe(sessionID), nil
+}
+
+func (store *memoryStore) ElevateSession(_ context.Context, sessionID string, method account.AuthenticationMethod) (account.Session, error) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	session, found := store.sessions[sessionID]
+	if !found || session.revoked {
+		return account.Session{}, account.ErrSessionNotFound
+	}
+	session.aal = account.AAL2
+	session.methods = append(session.methods, method)
+	return session.describe(sessionID), nil
 }
 
 func (store *memoryStore) SaveRefreshToken(_ context.Context, token account.NewRefreshToken) error {
@@ -387,12 +414,12 @@ func (store *memoryStore) UseRefreshToken(_ context.Context, hash []byte, _ time
 		return account.UsedRefreshToken{}, account.ErrRefreshTokenNotFound
 	}
 	if token.used {
-		return account.UsedRefreshToken{SessionID: token.sessionID}, account.ErrRefreshTokenReused
+		return account.UsedRefreshToken{Session: account.Session{ID: token.sessionID}}, account.ErrRefreshTokenReused
 	}
 	token.used = true
 	session := store.sessions[token.sessionID]
 	return account.UsedRefreshToken{
-		SessionID:      token.sessionID,
+		Session:        session.describe(token.sessionID),
 		UserID:         session.userID,
 		ExpiresAt:      token.expiresAt,
 		SessionRevoked: session.revoked,

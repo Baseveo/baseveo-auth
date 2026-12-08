@@ -181,7 +181,7 @@ func (service *Service) ExchangeAuthCode(ctx context.Context, authCode, codeVeri
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("find user: %w", err)
 	}
-	return service.openSession(ctx, user, "")
+	return service.openSession(ctx, user, "", MethodOAuth)
 }
 
 // userForIdentity returns the user linked to the provider account, linking or creating one at

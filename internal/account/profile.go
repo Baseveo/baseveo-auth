@@ -22,10 +22,23 @@ type UserUpdate struct {
 // A new email is not applied: a link goes to the new address and a notice to the current one,
 // and the address changes when the link is used. The answer is the same whether or not another
 // account uses the new address, so that a signed-in user learns nothing about other accounts.
-func (service *Service) UpdateUser(ctx context.Context, userID, sessionID string, update UserUpdate) (User, error) {
+// For an anonymous user, confirming the address converts the account.
+//
+// A user with a verified factor changes their password or address only from an aal2 session,
+// and an anonymous user sets a password only once they have an address.
+func (service *Service) UpdateUser(ctx context.Context, caller Caller, update UserUpdate) (User, error) {
+	userID := caller.UserID
 	current, err := service.findActiveUser(ctx, userID)
 	if err != nil {
 		return User{}, err
+	}
+	if update.Password != nil || update.Email != nil {
+		if err := requireAAL2(caller, current); err != nil {
+			return User{}, err
+		}
+	}
+	if update.Password != nil && current.IsAnonymous {
+		return User{}, ErrAnonymousUser
 	}
 
 	newEmail := ""
@@ -68,15 +81,15 @@ func (service *Service) UpdateUser(ctx context.Context, userID, sessionID string
 	}
 	if update.Password != nil {
 		// A password changed together with the email keeps the change just requested.
-		if err := service.changePassword(ctx, userID, sessionID, *update.Password, update.Email == nil); err != nil {
+		if err := service.changePassword(ctx, userID, caller.SessionID, *update.Password, update.Email == nil); err != nil {
 			return User{}, err
 		}
 	}
 	return service.findUser(ctx, userID)
 }
 
-// requestEmailChange sends a link to newEmail and a notice to the current address, and records
-// the pending address. A link sent less than a minute ago gives ErrTooManyEmails: the caller is
+// requestEmailChange sends a link to newEmail and a notice to the current address, if any, and
+// records the pending address. A link sent less than a minute ago gives ErrTooManyEmails: the caller is
 // signed in and asked for it, so telling them reveals nothing.
 func (service *Service) requestEmailChange(ctx context.Context, current User, newEmail string) error {
 	issued, err := service.issueLink(ctx, current.ID, PurposeEmailChange, newEmail, true)
@@ -93,6 +106,10 @@ func (service *Service) requestEmailChange(ctx context.Context, current User, ne
 	}
 	if err := service.dependencies.Mailer.Send(ctx, service.linkEmail(newEmail, PurposeEmailChange, issued)); err != nil {
 		return fmt.Errorf("send email change link: %w", err)
+	}
+	if current.Email == "" {
+		// An anonymous user has no address to warn.
+		return nil
 	}
 	if err := service.dependencies.Mailer.Send(ctx, emailChangeNotice(current.Email, newEmail)); err != nil {
 		return fmt.Errorf("send email change notice: %w", err)
@@ -119,6 +136,8 @@ type Settings struct {
 	Providers                 []string
 	EmailEnabled              bool
 	EmailConfirmationRequired bool
+	MFAEnabled                bool
+	AnonymousSignInEnabled    bool
 }
 
 // Settings returns the public settings of the service.
@@ -127,5 +146,7 @@ func (service *Service) Settings() Settings {
 		Providers:                 append([]string{EmailProvider}, service.OAuthProviderNames()...),
 		EmailEnabled:              service.dependencies.Mailer != nil,
 		EmailConfirmationRequired: service.dependencies.EmailConfirmationRequired,
+		MFAEnabled:                service.MFAEnabled(),
+		AnonymousSignInEnabled:    service.dependencies.AnonymousSignInEnabled,
 	}
 }

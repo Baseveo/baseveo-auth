@@ -60,6 +60,10 @@ type Dependencies struct {
 	PublicURL *url.URL
 	// AdditionalRedirectURLs are origins besides SiteURL's that OAuth may redirect to.
 	AdditionalRedirectURLs []*url.URL
+	// FactorKey encrypts TOTP secrets; nil turns second factors off (decision 0023).
+	FactorKey FactorKey
+	// AnonymousSignInEnabled lets POST /anonymous create users without address or password.
+	AnonymousSignInEnabled bool
 }
 
 // SignedIn is the result of a successful authentication.
@@ -123,7 +127,7 @@ func (service *Service) SignUp(ctx context.Context, email, password string, data
 		return SignUpResult{}, nil
 	}
 
-	signedIn, err := service.openSession(ctx, user, EmailProvider)
+	signedIn, err := service.openSession(ctx, user, EmailProvider, MethodPassword)
 	if err != nil {
 		return SignUpResult{}, err
 	}
@@ -195,7 +199,7 @@ func (service *Service) SignInWithPassword(ctx context.Context, email, password 
 	if service.dependencies.EmailConfirmationRequired && storedUser.EmailConfirmedAt.IsZero() {
 		return SignedIn{}, ErrEmailNotConfirmed
 	}
-	return service.openSession(ctx, storedUser.User, EmailProvider)
+	return service.openSession(ctx, storedUser.User, EmailProvider, MethodPassword)
 }
 
 // upgradePasswordHash rehashes the password with the current parameters when its stored hash
@@ -229,7 +233,7 @@ func (service *Service) Refresh(ctx context.Context, refreshToken string) (Signe
 	used, err := service.dependencies.Store.UseRefreshToken(ctx, hashToken(refreshToken), now)
 	switch {
 	case errors.Is(err, ErrRefreshTokenReused):
-		if revokeErr := service.dependencies.Store.RevokeSession(ctx, used.SessionID, now); revokeErr != nil {
+		if revokeErr := service.dependencies.Store.RevokeSession(ctx, used.Session.ID, now); revokeErr != nil {
 			return SignedIn{}, fmt.Errorf("revoke session after refresh token reuse: %w", revokeErr)
 		}
 		return SignedIn{}, ErrRefreshTokenReplayed
@@ -250,7 +254,8 @@ func (service *Service) Refresh(ctx context.Context, refreshToken string) (Signe
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("find user: %w", err)
 	}
-	return service.issueTokens(ctx, user, used.SessionID, now)
+	// The session keeps its level: a refreshed aal2 session stays aal2.
+	return service.issueTokens(ctx, user, used.Session, now)
 }
 
 // SignOutScope says which sessions a sign-out ends.
@@ -307,8 +312,9 @@ func (service *Service) findActiveUser(ctx context.Context, userID string) (User
 }
 
 // openSession signs the user in with provider, or with no provider to record when the caller
-// already did, as OAuth does at the callback. A banned or deleted user gets no session.
-func (service *Service) openSession(ctx context.Context, user User, provider string) (SignedIn, error) {
+// already did, as OAuth does at the callback. method is how the user proved who they are, for
+// the amr claim. A banned or deleted user gets no session.
+func (service *Service) openSession(ctx context.Context, user User, provider, method string) (SignedIn, error) {
 	now := service.dependencies.Now()
 	if !user.DeletedAt.IsZero() {
 		return SignedIn{}, ErrUserNotFound
@@ -320,14 +326,14 @@ func (service *Service) openSession(ctx context.Context, user User, provider str
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("record sign-in: %w", err)
 	}
-	sessionID, err := service.dependencies.Store.StartSession(ctx, user.ID, now)
+	session, err := service.dependencies.Store.StartSession(ctx, NewSession{UserID: user.ID, CreatedAt: now, Method: method})
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("start session: %w", err)
 	}
-	return service.issueTokens(ctx, signedInUser, sessionID, now)
+	return service.issueTokens(ctx, signedInUser, session, now)
 }
 
-func (service *Service) issueTokens(ctx context.Context, user User, sessionID string, now time.Time) (SignedIn, error) {
+func (service *Service) issueTokens(ctx context.Context, user User, session Session, now time.Time) (SignedIn, error) {
 	refreshToken, err := service.randomToken()
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("generate refresh token: %w", err)
@@ -335,7 +341,7 @@ func (service *Service) issueTokens(ctx context.Context, user User, sessionID st
 
 	err = service.dependencies.Store.SaveRefreshToken(ctx, NewRefreshToken{
 		Hash:      hashToken(refreshToken),
-		SessionID: sessionID,
+		SessionID: session.ID,
 		CreatedAt: now,
 		ExpiresAt: now.Add(service.dependencies.RefreshTokenLifetime),
 	})
@@ -346,9 +352,12 @@ func (service *Service) issueTokens(ctx context.Context, user User, sessionID st
 	accessToken, err := service.dependencies.AccessTokens.Issue(accesstoken.Subject{
 		UserID:       user.ID,
 		Email:        user.Email,
-		SessionID:    sessionID,
+		SessionID:    session.ID,
 		UserMetadata: user.UserMetadata.orEmpty(),
 		AppMetadata:  user.AppMetadata.orEmpty(),
+		AAL:          session.AAL,
+		Methods:      tokenMethods(session.Methods),
+		IsAnonymous:  user.IsAnonymous,
 	})
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("issue access token: %w", err)
@@ -361,6 +370,15 @@ func (service *Service) issueTokens(ctx context.Context, user User, sessionID st
 		AccessTokenExpiresAt: accessToken.ExpiresAt,
 		RefreshToken:         refreshToken,
 	}, nil
+}
+
+// tokenMethods lists the session's methods for the amr claim.
+func tokenMethods(methods []AuthenticationMethod) []accesstoken.Method {
+	listed := make([]accesstoken.Method, 0, len(methods))
+	for _, method := range methods {
+		listed = append(listed, accesstoken.Method{Method: method.Method, Timestamp: method.Timestamp.Unix()})
+	}
+	return listed
 }
 
 // randomToken draws 256 random bits, encoded for use in JSON and URLs.

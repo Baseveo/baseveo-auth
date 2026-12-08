@@ -67,7 +67,7 @@ func (service *Service) Verify(ctx context.Context, purpose Purpose, token strin
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("use link token: %w", err)
 	}
-	return service.completeVerification(ctx, used, purpose, now)
+	return service.completeVerification(ctx, used, purpose, MethodMagicLink, now)
 }
 
 // VerifyCode uses the six-digit code of an email sent to this address and signs its user in.
@@ -94,20 +94,22 @@ func (service *Service) VerifyCode(ctx context.Context, purpose Purpose, email, 
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("use code: %w", err)
 	}
-	return service.completeVerification(ctx, UsedOneTimeToken{UserID: storedUser.ID, Email: address}, purpose, now)
+	return service.completeVerification(ctx, UsedOneTimeToken{UserID: storedUser.ID, Email: address}, purpose, MethodOTP, now)
 }
 
 // completeVerification confirms the address, since the link or code proves access to the
 // mailbox, and opens a session. Only the link sent at the account's own sign-up keeps what the
 // account had before (see claimAddress). An email change moves the account to the address the
 // token was sent to.
-func (service *Service) completeVerification(ctx context.Context, used UsedOneTimeToken, purpose Purpose, now time.Time) (SignedIn, error) {
+func (service *Service) completeVerification(ctx context.Context, used UsedOneTimeToken, purpose Purpose, method string, now time.Time) (SignedIn, error) {
 	if purpose == PurposeEmailChange {
 		user, err := service.dependencies.Store.UpdateUser(ctx, used.UserID, func(stored *StoredUser) error {
 			stored.Email, stored.NewEmail = used.Email, ""
 			if stored.EmailConfirmedAt.IsZero() {
 				stored.EmailConfirmedAt = now
 			}
+			// An anonymous user who confirms an address becomes a regular one (decision 0023).
+			stored.IsAnonymous = false
 			return nil
 		}, now)
 		if errors.Is(err, ErrEmailTaken) {
@@ -116,7 +118,7 @@ func (service *Service) completeVerification(ctx context.Context, used UsedOneTi
 		if err != nil {
 			return SignedIn{}, fmt.Errorf("change email: %w", err)
 		}
-		return service.openSession(ctx, user, EmailProvider)
+		return service.openSession(ctx, user, EmailProvider, method)
 	}
 
 	user, err := service.findUser(ctx, used.UserID)
@@ -132,7 +134,7 @@ func (service *Service) completeVerification(ctx context.Context, used UsedOneTi
 	if user.EmailConfirmedAt.IsZero() {
 		user.EmailConfirmedAt = now
 	}
-	return service.openSession(ctx, user, EmailProvider)
+	return service.openSession(ctx, user, EmailProvider, method)
 }
 
 // claimAddress records that the owner of the mailbox proved access to it.

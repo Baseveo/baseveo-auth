@@ -72,6 +72,7 @@ func (handler *Handler) registerAdmin(router *http.ServeMux) {
 	router.Handle("GET /admin/users/{id}", requireServiceRole(handler.getUser))
 	router.Handle("PUT /admin/users/{id}", requireServiceRole(handler.updateUserAsAdmin))
 	router.Handle("DELETE /admin/users/{id}", requireServiceRole(handler.deleteUser))
+	router.Handle("DELETE /admin/users/{id}/factors/{factor_id}", requireServiceRole(handler.deleteFactorAsAdmin))
 	router.Handle("POST /admin/generate_link", requireServiceRole(handler.generateLink))
 	router.Handle("POST /invite", requireServiceRole(handler.invite))
 }
@@ -109,11 +110,20 @@ func (handler *Handler) listUsers(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 
-	found, err := handler.service.ListUsers(request.Context(), UserQuery{
-		EmailContains: parameters.Get("email"),
-		Limit:         perPage,
-		Offset:        (page - 1) * perPage,
-	})
+	query := UserQuery{EmailContains: parameters.Get("email"), Limit: perPage, Offset: (page - 1) * perPage}
+	if value := parameters.Get("anonymous"); value != "" {
+		anonymous, err := strconv.ParseBool(value)
+		if err != nil {
+			httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+				Error: "invalid_request", Reason: "invalid_boolean", Message: "anonymous must be true or false",
+				Parameter: "anonymous", Expected: []string{"true", "false"},
+			})
+			return
+		}
+		query.Anonymous = &anonymous
+	}
+
+	found, err := handler.service.ListUsers(request.Context(), query)
 	if err != nil {
 		writeInternalError(writer, request, err)
 		return
@@ -177,12 +187,31 @@ func (handler *Handler) updateUserAsAdmin(writer http.ResponseWriter, request *h
 	user, err := handler.service.UpdateUserAsAdmin(request.Context(), request.PathValue("id"), update)
 	switch {
 	case writeCredentialsError(writer, err):
+	case errors.Is(err, ErrAnonymousUser):
+		httperror.Write(writer, http.StatusUnprocessableEntity, httperror.Response{
+			Error: "anonymous_user", Message: "an anonymous user needs an email together with a password", Parameter: "email",
+		})
 	case errors.Is(err, ErrUserNotFound):
 		writeError(writer, http.StatusNotFound, "user_not_found", ErrUserNotFound.Error())
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:
 		writeJSON(writer, http.StatusOK, newUserResponse(user))
+	}
+}
+
+// deleteFactorAsAdmin removes a factor of a user who lost their device.
+func (handler *Handler) deleteFactorAsAdmin(writer http.ResponseWriter, request *http.Request) {
+	err := handler.service.DeleteFactorAsAdmin(request.Context(), request.PathValue("id"), request.PathValue("factor_id"))
+	switch {
+	case errors.Is(err, ErrUserNotFound):
+		writeError(writer, http.StatusNotFound, "user_not_found", ErrUserNotFound.Error())
+	case errors.Is(err, ErrFactorNotFound):
+		writeError(writer, http.StatusNotFound, "factor_not_found", ErrFactorNotFound.Error())
+	case err != nil:
+		writeInternalError(writer, request, err)
+	default:
+		writer.WriteHeader(http.StatusNoContent)
 	}
 }
 

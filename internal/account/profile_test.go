@@ -36,7 +36,7 @@ func TestUpdatingDataMergesItIntoTheUsersMetadata(t *testing.T) {
 	claims, err := fixture.accessTokens.Verify(result.Session.AccessToken)
 	require.NoError(t, err)
 
-	updated, err := fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{
+	updated, err := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{
 		Data: account.Metadata{"lang": json.RawMessage(`null`), "theme": json.RawMessage(`"dark"`)},
 	})
 
@@ -48,7 +48,7 @@ func TestARefusedFieldLeavesTheWholeUpdateUndone(t *testing.T) {
 	fixture := newFixture(t)
 	_, claims := signedInAlice(t, fixture)
 
-	_, err := fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{
+	_, err := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{
 		Password: pointerTo("short"), Data: account.Metadata{"name": json.RawMessage(`"Alice"`)},
 	})
 
@@ -63,7 +63,7 @@ func TestAnEmailChangeSendsALinkToTheNewAddressAndANoticeToTheCurrentOne(t *test
 	_, claims := signedInAlice(t, fixture)
 	fixture.clock.Advance(2 * time.Minute)
 
-	updated, err := fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{Email: pointerTo("Alice@New.Example.com")})
+	updated, err := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo("Alice@New.Example.com")})
 
 	require.NoError(t, err)
 	assert.Equal(t, aliceEmail, updated.Email)
@@ -77,7 +77,7 @@ func TestAnEmailChangeSendsALinkToTheNewAddressAndANoticeToTheCurrentOne(t *test
 func TestTheNewAddressConfirmsTheChangeWithTheLink(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 	_, claims := signedInAlice(t, fixture)
-	_, err := fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{Email: pointerTo(newAliceEmail)})
+	_, err := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo(newAliceEmail)})
 	require.NoError(t, err)
 	linkType, token := linkToken(t, fixture.mailer.messages()[1])
 
@@ -92,7 +92,7 @@ func TestTheNewAddressConfirmsTheChangeWithTheLink(t *testing.T) {
 func TestTheNewAddressConfirmsTheChangeWithTheCodeAndTheCurrentAddress(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 	_, claims := signedInAlice(t, fixture)
-	_, err := fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{Email: pointerTo(newAliceEmail)})
+	_, err := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo(newAliceEmail)})
 	require.NoError(t, err)
 	code := emailCode(t, fixture.mailer.messages()[1])
 
@@ -108,7 +108,7 @@ func TestAnEmailChangeToATakenAddressFailsOnlyAtConfirmation(t *testing.T) {
 	_, err := fixture.signUp(t, newAliceEmail, bobPassword)
 	require.NoError(t, err)
 
-	_, requestErr := fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{Email: pointerTo(newAliceEmail)})
+	_, requestErr := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo(newAliceEmail)})
 	_, token := linkToken(t, fixture.mailer.messages()[2])
 	_, confirmErr := fixture.service.Verify(t.Context(), account.PurposeEmailChange, token)
 
@@ -119,10 +119,10 @@ func TestAnEmailChangeToATakenAddressFailsOnlyAtConfirmation(t *testing.T) {
 func TestASecondEmailChangeWithinAMinuteIsRefused(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 	_, claims := signedInAlice(t, fixture)
-	_, err := fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{Email: pointerTo(newAliceEmail)})
+	_, err := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo(newAliceEmail)})
 	require.NoError(t, err)
 
-	_, err = fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{Email: pointerTo("alice@other.example.com")})
+	_, err = fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo("alice@other.example.com")})
 
 	require.ErrorIs(t, err, account.ErrTooManyEmails)
 }
@@ -130,11 +130,11 @@ func TestASecondEmailChangeWithinAMinuteIsRefused(t *testing.T) {
 func TestAnOlderEmailChangeLinkCannotConfirmANewerRequest(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 	_, claims := signedInAlice(t, fixture)
-	_, err := fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{Email: pointerTo(newAliceEmail)})
+	_, err := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo(newAliceEmail)})
 	require.NoError(t, err)
 	_, olderToken := linkToken(t, fixture.mailer.messages()[1])
 	fixture.clock.Advance(2 * time.Minute)
-	_, err = fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{Email: pointerTo("alice@other.example.com")})
+	_, err = fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo("alice@other.example.com")})
 	require.NoError(t, err)
 
 	_, err = fixture.service.Verify(t.Context(), account.PurposeEmailChange, olderToken)
@@ -145,11 +145,11 @@ func TestAnOlderEmailChangeLinkCannotConfirmANewerRequest(t *testing.T) {
 func TestChangingThePasswordCancelsAPendingEmailChange(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 	_, claims := signedInAlice(t, fixture)
-	_, err := fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{Email: pointerTo(newAliceEmail)})
+	_, err := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo(newAliceEmail)})
 	require.NoError(t, err)
 	_, token := linkToken(t, fixture.mailer.messages()[1])
 
-	updated, changeErr := fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{Password: pointerTo(bobPassword)})
+	updated, changeErr := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Password: pointerTo(bobPassword)})
 	_, verifyErr := fixture.service.Verify(t.Context(), account.PurposeEmailChange, token)
 
 	require.NoError(t, changeErr)
@@ -161,7 +161,7 @@ func TestAnEmailChangeNeedsEmailSending(t *testing.T) {
 	fixture := newFixture(t)
 	_, claims := signedInAlice(t, fixture)
 
-	_, err := fixture.service.UpdateUser(t.Context(), claims.Subject, claims.SessionID, account.UserUpdate{Email: pointerTo(newAliceEmail)})
+	_, err := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo(newAliceEmail)})
 
 	require.ErrorIs(t, err, account.ErrEmailDisabled)
 }

@@ -50,7 +50,8 @@ type AdminUpdate struct {
 }
 
 // UpdateUserAsAdmin applies update to a user who is not softly deleted. A new password or a ban
-// ends every session of the user.
+// ends every session of the user. An email converts an anonymous user at once; a password alone
+// is refused for them, as it would be useless without an address.
 func (service *Service) UpdateUserAsAdmin(ctx context.Context, id string, update AdminUpdate) (User, error) {
 	current, err := service.GetUser(ctx, id)
 	if err != nil {
@@ -67,6 +68,9 @@ func (service *Service) UpdateUserAsAdmin(ctx context.Context, id string, update
 		}
 	}
 	passwordHash := ""
+	if update.Password != nil && current.IsAnonymous && update.Email == nil {
+		return User{}, ErrAnonymousUser
+	}
 	if update.Password != nil {
 		if err := checkPasswordStrength(*update.Password, email); err != nil {
 			return User{}, err
@@ -84,6 +88,7 @@ func (service *Service) UpdateUserAsAdmin(ctx context.Context, id string, update
 		if update.Email != nil && email != stored.Email {
 			stored.Email, stored.NewEmail = email, ""
 			stored.EmailConfirmedAt = now
+			stored.IsAnonymous = false
 		}
 		if update.ConfirmEmail && stored.EmailConfirmedAt.IsZero() {
 			stored.EmailConfirmedAt = now
@@ -160,6 +165,9 @@ func (service *Service) DeleteUser(ctx context.Context, id string, soft bool) er
 	}
 	if err := service.dependencies.Store.DeleteIdentities(ctx, id); err != nil {
 		return fmt.Errorf("delete identities: %w", err)
+	}
+	if err := service.dependencies.Store.DeleteFactors(ctx, id); err != nil {
+		return fmt.Errorf("delete factors: %w", err)
 	}
 	return nil
 }

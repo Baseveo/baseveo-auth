@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/mail"
 	"github.com/baseveo/baseveo-auth/internal/oauth"
 	basetoken "github.com/baseveo/baseveo-go/accesstoken"
@@ -37,6 +38,11 @@ type Config struct {
 	Email *EmailConfig
 	// OAuth is nil when no provider is configured.
 	OAuth *OAuthConfig
+	// MFAKey encrypts TOTP secrets; nil when MFA_ENCRYPTION_KEY is not set, which turns second
+	// factors off (decision 0023).
+	MFAKey *encryption.Key
+	// AnonymousSignInEnabled lets POST /anonymous create users without address or password.
+	AnonymousSignInEnabled bool
 }
 
 // EmailConfig holds the settings of the features that send email.
@@ -108,6 +114,17 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	additionalRedirectURLs, redirectProblems := absoluteURLs(lookup, "ADDITIONAL_REDIRECT_URLS")
 	problems = append(problems, redirectProblems...)
 
+	var mfaKey *encryption.Key
+	if encoded := valueOr(lookup, "MFA_ENCRYPTION_KEY", ""); encoded != "" {
+		if mfaKey, err = encryption.ParseKey(encoded); err != nil {
+			problems = append(problems, fmt.Errorf("MFA_ENCRYPTION_KEY: %w (generate one with: auth generate-mfa-key)", err))
+		}
+	}
+	anonymousSignInEnabled, err := strconv.ParseBool(valueOr(lookup, "ANONYMOUS_SIGN_IN_ENABLED", "false"))
+	if err != nil {
+		problems = append(problems, errors.New("ANONYMOUS_SIGN_IN_ENABLED must be true or false"))
+	}
+
 	if len(problems) > 0 {
 		return Config{}, errors.Join(problems...)
 	}
@@ -125,6 +142,8 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		AdditionalRedirectURLs: additionalRedirectURLs,
 		Email:                  email,
 		OAuth:                  oauthSettings,
+		MFAKey:                 mfaKey,
+		AnonymousSignInEnabled: anonymousSignInEnabled,
 	}, nil
 }
 

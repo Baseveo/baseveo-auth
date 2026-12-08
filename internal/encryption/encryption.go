@@ -1,0 +1,82 @@
+// Package encryption seals small secrets, such as TOTP secrets, with AES-256-GCM under a key
+// kept outside the database, so that a leaked database alone does not reveal them (decision 0023).
+package encryption
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+)
+
+// KeyBytes is the size of a key: AES-256.
+const KeyBytes = 32
+
+// version prefixes every sealed secret, so that a later key or algorithm can be told apart.
+const version byte = 1
+
+// Errors of Open and ParseKey.
+var (
+	ErrInvalidKey = errors.New("encryption key must be 32 bytes encoded in base64")
+	// ErrCannotOpen covers a secret sealed with another key, for other associated data, or
+	// altered since.
+	ErrCannotOpen = errors.New("cannot open the sealed secret")
+)
+
+// Key seals and opens secrets.
+type Key struct {
+	aead cipher.AEAD
+}
+
+// GenerateKey draws a new key from random and encodes it for configuration.
+func GenerateKey(random io.Reader) (string, error) {
+	key := make([]byte, KeyBytes)
+	if _, err := io.ReadFull(random, key); err != nil {
+		return "", fmt.Errorf("draw encryption key: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(key), nil
+}
+
+// ParseKey reads a key encoded by GenerateKey.
+func ParseKey(encoded string) (*Key, error) {
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(raw) != KeyBytes {
+		return nil, ErrInvalidKey
+	}
+	block, err := aes.NewCipher(raw)
+	if err != nil {
+		return nil, fmt.Errorf("create AES cipher: %w", err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("create GCM: %w", err)
+	}
+	return &Key{aead: aead}, nil
+}
+
+// Seal encrypts plaintext with a random nonce drawn from random. associatedData is not stored
+// but must be given again to Open: binding a secret to its row keeps it from being copied to
+// another one.
+func (key *Key) Seal(random io.Reader, plaintext, associatedData []byte) ([]byte, error) {
+	nonce := make([]byte, key.aead.NonceSize())
+	if _, err := io.ReadFull(random, nonce); err != nil {
+		return nil, fmt.Errorf("draw nonce: %w", err)
+	}
+	sealed := append([]byte{version}, nonce...)
+	return key.aead.Seal(sealed, nonce, plaintext, associatedData), nil
+}
+
+// Open decrypts what Seal returned for the same associatedData.
+func (key *Key) Open(sealed, associatedData []byte) ([]byte, error) {
+	nonceSize := key.aead.NonceSize()
+	if len(sealed) < 1+nonceSize || sealed[0] != version {
+		return nil, ErrCannotOpen
+	}
+	plaintext, err := key.aead.Open(nil, sealed[1:1+nonceSize], sealed[1+nonceSize:], associatedData)
+	if err != nil {
+		return nil, ErrCannotOpen
+	}
+	return plaintext, nil
+}

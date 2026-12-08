@@ -36,6 +36,17 @@ type Subject struct {
 	SessionID    string
 	UserMetadata map[string]json.RawMessage
 	AppMetadata  map[string]json.RawMessage
+	// AAL is the session's assurance level, aal1 or aal2 (decision 0023).
+	AAL string
+	// Methods are the ways the user authenticated in the session, oldest first.
+	Methods     []Method
+	IsAnonymous bool
+}
+
+// Method is an entry of the amr claim: how the user authenticated, and when, in Unix seconds.
+type Method struct {
+	Method    string `json:"method"`
+	Timestamp int64  `json:"timestamp"`
 }
 
 // Token is a signed access token and the moment it stops being accepted.
@@ -52,6 +63,10 @@ type Claims struct {
 	// UserMetadata is written by the user, AppMetadata by service_role only (decision 0018).
 	UserMetadata map[string]json.RawMessage `json:"user_metadata"`
 	AppMetadata  map[string]json.RawMessage `json:"app_metadata"`
+	// AAL is empty in tokens issued before decision 0023, which count as aal1.
+	AAL         string   `json:"aal,omitempty"`
+	AMR         []Method `json:"amr,omitempty"`
+	IsAnonymous bool     `json:"is_anonymous"`
 	jwt.RegisteredClaims
 }
 
@@ -105,6 +120,9 @@ func (issuer *Issuer) Issue(subject Subject) (Token, error) {
 		SessionID:    subject.SessionID,
 		UserMetadata: emptyIfNil(subject.UserMetadata),
 		AppMetadata:  emptyIfNil(subject.AppMetadata),
+		AAL:          subject.AAL,
+		AMR:          subject.Methods,
+		IsAnonymous:  subject.IsAnonymous,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    issuer.issuer,
 			Subject:   subject.UserID,
