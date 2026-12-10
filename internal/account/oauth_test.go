@@ -3,7 +3,9 @@ package account_test
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,7 +67,7 @@ func TestOAuthReturnsTheCodeToAnAdditionalRedirectOrigin(t *testing.T) {
 	parsed, err := url.Parse(providerURL)
 	require.NoError(t, err)
 
-	applicationURL, err := fixture.service.FinishOAuth(t.Context(), parsed.Query().Get("state"), "provider-code", "")
+	applicationURL, err := fixture.service.FinishOAuth(t.Context(), account.OAuthCallback{State: parsed.Query().Get("state"), Code: "provider-code"})
 
 	require.NoError(t, err)
 	assert.Contains(t, applicationURL, "http://localhost:3000/after-sign-in?code=")
@@ -92,7 +94,7 @@ func TestFinishOAuthSendsTheProviderTheNonceOfItsOwnSignIn(t *testing.T) {
 	second, err := url.Parse(secondURL)
 	require.NoError(t, err)
 
-	_, err = fixture.service.FinishOAuth(t.Context(), second.Query().Get("state"), "provider-code", "")
+	_, err = fixture.service.FinishOAuth(t.Context(), account.OAuthCallback{State: second.Query().Get("state"), Code: "provider-code"})
 
 	require.NoError(t, err)
 	assert.NotEmpty(t, first.Query().Get("nonce"))
@@ -165,7 +167,7 @@ func TestOAuthSignInWithAnUnverifiedAddressGoesBackWithAnError(t *testing.T) {
 	fixture, provider := newFixtureWithOAuth(t)
 	provider.profile = oauth.Profile{ID: "42", Email: bobEmail, EmailVerified: false}
 
-	_, err := fixture.service.FinishOAuth(t.Context(), startOAuth(t, fixture), "provider-code", "")
+	_, err := fixture.service.FinishOAuth(t.Context(), account.OAuthCallback{State: startOAuth(t, fixture), Code: "provider-code"})
 
 	var oauthError *account.OAuthError
 	require.ErrorAs(t, err, &oauthError)
@@ -189,7 +191,7 @@ func TestOAuthFailuresGoBackToTheApplication(t *testing.T) {
 			fixture, provider := newFixtureWithOAuth(t)
 			provider.err = test.exchangeError
 
-			_, err := fixture.service.FinishOAuth(t.Context(), startOAuth(t, fixture), "provider-code", test.providerError)
+			_, err := fixture.service.FinishOAuth(t.Context(), account.OAuthCallback{State: startOAuth(t, fixture), Code: "provider-code", Error: test.providerError})
 
 			var oauthError *account.OAuthError
 			require.ErrorAs(t, err, &oauthError)
@@ -201,10 +203,10 @@ func TestOAuthFailuresGoBackToTheApplication(t *testing.T) {
 func TestAnOAuthStateWorksOnce(t *testing.T) {
 	fixture, _ := newFixtureWithOAuth(t)
 	state := startOAuth(t, fixture)
-	_, err := fixture.service.FinishOAuth(t.Context(), state, "provider-code", "")
+	_, err := fixture.service.FinishOAuth(t.Context(), account.OAuthCallback{State: state, Code: "provider-code"})
 	require.NoError(t, err)
 
-	_, err = fixture.service.FinishOAuth(t.Context(), state, "provider-code", "")
+	_, err = fixture.service.FinishOAuth(t.Context(), account.OAuthCallback{State: state, Code: "provider-code"})
 
 	require.ErrorIs(t, err, account.ErrInvalidOAuthState)
 }
@@ -214,7 +216,7 @@ func TestAnOAuthStateExpiresAfterTenMinutes(t *testing.T) {
 	state := startOAuth(t, fixture)
 	fixture.clock.Advance(10 * time.Minute)
 
-	_, err := fixture.service.FinishOAuth(t.Context(), state, "provider-code", "")
+	_, err := fixture.service.FinishOAuth(t.Context(), account.OAuthCallback{State: state, Code: "provider-code"})
 
 	require.ErrorIs(t, err, account.ErrInvalidOAuthState)
 }
@@ -278,6 +280,56 @@ func TestCallbackEndpointRedirectsToTheApplicationWithACode(t *testing.T) {
 
 	assert.Equal(t, http.StatusFound, recorder.Code)
 	assert.Contains(t, recorder.Header().Get("Location"), "https://app.example.com/auth/callback?code=")
+}
+
+func TestCallbackEndpointAcceptsAFormPost(t *testing.T) {
+	fixture, provider := newFixtureWithOAuth(t)
+	client := newAPIClientFromFixture(t, fixture)
+	form := url.Values{"code": {"provider-code"}, "state": {startOAuth(t, fixture)}, "user": {`{"name":{"firstName":"Bob","lastName":"Smith"}}`}}
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/callback?state=ignored", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recorder := httptest.NewRecorder()
+
+	client.router.ServeHTTP(recorder, request)
+
+	assert.Equal(t, http.StatusSeeOther, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Header().Get("Location"), "https://app.example.com/auth/callback?code=")
+	assert.Equal(t, []string{`{"name":{"firstName":"Bob","lastName":"Smith"}}`}, provider.users)
+}
+
+func TestCallbackEndpointRefusesAnOversizedFormPost(t *testing.T) {
+	fixture, _ := newFixtureWithOAuth(t)
+	client := newAPIClientFromFixture(t, fixture)
+	form := url.Values{"code": {"provider-code"}, "state": {startOAuth(t, fixture)}, "user": {strings.Repeat("x", 70<<10)}}
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/callback", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recorder := httptest.NewRecorder()
+
+	client.router.ServeHTTP(recorder, request)
+
+	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+}
+
+func TestOAuthSignInKeepsTheProviderNameOfANewAccount(t *testing.T) {
+	fixture, provider := newFixtureWithOAuth(t)
+	provider.profile.Name = "Bob Smith"
+
+	signedIn, err := fixture.service.ExchangeAuthCode(t.Context(), finishOAuth(t, fixture), testCodeVerifier)
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `"Bob Smith"`, string(signedIn.User.UserMetadata["full_name"]))
+}
+
+func TestOAuthSignInLeavesTheMetadataOfAnExistingAccount(t *testing.T) {
+	fixture, provider := newFixtureWithOAuth(t)
+	_, err := fixture.signUp(t, bobEmail, "correct horse battery staple")
+	require.NoError(t, err)
+	provider.profile.Name = "Someone Else"
+
+	signedIn, err := fixture.service.ExchangeAuthCode(t.Context(), finishOAuth(t, fixture), testCodeVerifier)
+
+	require.NoError(t, err)
+	assert.NotContains(t, signedIn.User.UserMetadata, "full_name")
 }
 
 func TestCallbackEndpointRejectsAnUnknownState(t *testing.T) {

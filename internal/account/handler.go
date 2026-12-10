@@ -50,6 +50,8 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("POST /otp", handler.requestMagicLink)
 	router.HandleFunc("GET /authorize", handler.authorize)
 	router.HandleFunc("GET /callback", handler.callback)
+	// Apple sends the browser back with a form POST.
+	router.HandleFunc("POST /callback", handler.callback)
 	router.HandleFunc("GET /settings", handler.settings)
 	router.HandleFunc("POST /anonymous", handler.signInAnonymously)
 	handler.registerFactors(router)
@@ -465,10 +467,24 @@ func (handler *Handler) authorize(writer http.ResponseWriter, request *http.Requ
 	}
 }
 
+// maximumCallbackFormBytes bounds the form that Apple posts to the callback: a code, a state, an
+// ID token and the user's name.
+const maximumCallbackFormBytes = 64 << 10
+
 // callback is where the provider sends the browser back.
 func (handler *Handler) callback(writer http.ResponseWriter, request *http.Request) {
-	query := request.URL.Query()
-	applicationURL, err := handler.service.FinishOAuth(request.Context(), query.Get("state"), query.Get("code"), query.Get("error"))
+	parameters := request.URL.Query()
+	if request.Method == http.MethodPost {
+		request.Body = http.MaxBytesReader(writer, request.Body, maximumCallbackFormBytes)
+		if err := request.ParseForm(); err != nil {
+			httperror.Write(writer, http.StatusBadRequest, httperror.Response{Error: "invalid_request", Message: "the callback must be a form of at most 64 KiB"})
+			return
+		}
+		parameters = request.PostForm
+	}
+	applicationURL, err := handler.service.FinishOAuth(request.Context(), OAuthCallback{
+		State: parameters.Get("state"), Code: parameters.Get("code"), Error: parameters.Get("error"), User: parameters.Get("user"),
+	})
 
 	var oauthError *OAuthError
 	switch {
@@ -493,7 +509,12 @@ func redirect(writer http.ResponseWriter, request *http.Request, target string) 
 	writer.Header().Set("Referrer-Policy", "no-referrer")
 	// The request never picks target: it is the provider URL built from configuration, or a
 	// redirect_to that StartOAuth checked against the allowed origins before storing it.
-	http.Redirect(writer, request, target, http.StatusFound) //nolint:gosec // G710: target is never taken from the request, see above
+	status := http.StatusFound
+	if request.Method == http.MethodPost {
+		// 303 tells the browser to follow with a GET, after Apple's form POST to the callback.
+		status = http.StatusSeeOther
+	}
+	http.Redirect(writer, request, target, status) //nolint:gosec // G710: target is never taken from the request, see above
 }
 
 func (handler *Handler) signOut(writer http.ResponseWriter, request *http.Request) {
