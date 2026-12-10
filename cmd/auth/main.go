@@ -105,6 +105,7 @@ func run() error {
 		Now:                    time.Now,
 		Random:                 rand.Reader,
 		AnonymousSignInEnabled: settings.AnonymousSignInEnabled,
+		PasswordMinLength:      settings.PasswordMinLength,
 	}
 	// Assigned only when set: a nil *encryption.Key inside the interface would not compare to nil.
 	if settings.MFAKey != nil {

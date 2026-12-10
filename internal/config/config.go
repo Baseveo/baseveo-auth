@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/baseveo/baseveo-auth/internal/account"
 	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
 	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/mail"
@@ -48,6 +49,8 @@ type Config struct {
 	MFAKey *encryption.Key
 	// AnonymousSignInEnabled lets POST /anonymous create users without address or password.
 	AnonymousSignInEnabled bool
+	// PasswordMinLength is the fewest characters a password may have (decision 0025).
+	PasswordMinLength int
 }
 
 // EmailConfig holds the settings of the features that send email.
@@ -150,6 +153,11 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		problems = append(problems, errors.New("ANONYMOUS_SIGN_IN_ENABLED must be true or false"))
 	}
 
+	passwordMinLength, err := strconv.Atoi(valueOr(lookup, "PASSWORD_MIN_LENGTH", strconv.Itoa(account.DefaultPasswordMinLength)))
+	if err != nil || passwordMinLength < account.LowestPasswordMinLength || passwordMinLength > account.HighestPasswordMinLength {
+		problems = append(problems, fmt.Errorf("PASSWORD_MIN_LENGTH must be a number from %d to %d", account.LowestPasswordMinLength, account.HighestPasswordMinLength))
+	}
+
 	if len(problems) > 0 {
 		return Config{}, errors.Join(problems...)
 	}
@@ -169,6 +177,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		OAuth:                  oauthSettings,
 		MFAKey:                 mfaKey,
 		AnonymousSignInEnabled: anonymousSignInEnabled,
+		PasswordMinLength:      passwordMinLength,
 	}, nil
 }
 

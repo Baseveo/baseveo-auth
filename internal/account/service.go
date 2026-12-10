@@ -68,6 +68,9 @@ type Dependencies struct {
 	FactorKey FactorKey
 	// AnonymousSignInEnabled lets POST /anonymous create users without address or password.
 	AnonymousSignInEnabled bool
+	// PasswordMinLength is the fewest characters a password may have, from
+	// LowestPasswordMinLength to HighestPasswordMinLength; 0 means DefaultPasswordMinLength.
+	PasswordMinLength int
 }
 
 // SignedIn is the result of a successful authentication.
@@ -95,6 +98,12 @@ func NewService(dependencies Dependencies) (*Service, error) {
 	}
 	if dependencies.EmailTemplates == nil {
 		dependencies.EmailTemplates = emailtemplate.Default()
+	}
+	if dependencies.PasswordMinLength == 0 {
+		dependencies.PasswordMinLength = DefaultPasswordMinLength
+	}
+	if dependencies.PasswordMinLength < LowestPasswordMinLength || dependencies.PasswordMinLength > HighestPasswordMinLength {
+		return nil, fmt.Errorf("password minimum length %d is outside %d to %d", dependencies.PasswordMinLength, LowestPasswordMinLength, HighestPasswordMinLength)
 	}
 	return &Service{dependencies: dependencies, decoyPasswordHash: decoyPasswordHash}, nil
 }
@@ -157,7 +166,7 @@ func (service *Service) registerUser(ctx context.Context, email, password string
 	if err != nil {
 		return User{}, err
 	}
-	if err := checkPasswordStrength(password, normalizedEmail); err != nil {
+	if err := checkPasswordStrength(password, normalizedEmail, service.passwordMinLength()); err != nil {
 		return User{}, err
 	}
 

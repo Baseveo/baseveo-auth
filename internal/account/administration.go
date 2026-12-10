@@ -72,7 +72,7 @@ func (service *Service) UpdateUserAsAdmin(ctx context.Context, id string, update
 		return User{}, ErrAnonymousUser
 	}
 	if update.Password != nil {
-		if err := checkPasswordStrength(*update.Password, email); err != nil {
+		if err := checkPasswordStrength(*update.Password, email, service.passwordMinLength()); err != nil {
 			return User{}, err
 		}
 		if passwordHash, err = service.dependencies.PasswordHasher.Hash(*update.Password); err != nil {

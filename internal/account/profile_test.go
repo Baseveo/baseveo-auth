@@ -218,5 +218,5 @@ func TestSettingsListTheWaysToSignIn(t *testing.T) {
 
 	settings := fixture.service.Settings()
 
-	assert.Equal(t, account.Settings{Providers: []string{"email", "github"}, EmailEnabled: true, EmailConfirmationRequired: true}, settings)
+	assert.Equal(t, account.Settings{Providers: []string{"email", "github"}, EmailEnabled: true, EmailConfirmationRequired: true, PasswordMinLength: 15}, settings)
 }

@@ -135,6 +135,7 @@ type settingsResponse struct {
 	EmailConfirmationRequired bool     `json:"email_confirmation_required"`
 	MFAEnabled                bool     `json:"mfa_enabled"`
 	AnonymousSignInEnabled    bool     `json:"anonymous_sign_in_enabled"`
+	PasswordMinLength         int      `json:"password_min_length"`
 }
 
 type confirmationSentResponse struct {
