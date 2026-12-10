@@ -42,7 +42,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `POST /admin/generate_link` | `service_role` key, `{"type", "email", "password", "new_email", "data", "redirect_to"}` | 200 and `{"action_link", "email_otp", "verification_type", "user"}`, without an email |
 | `POST /invite` | `service_role` key, `{"email", "data", "redirect_to"}` | 201 and the user; an invitation link is sent |
 | `GET /.well-known/jwks.json` | | 200 and `{"keys"}`, the accepted public keys; public cache of 5 minutes |
-| `GET /healthz` | | 200 |
+| `GET /healthz` | | 200 and `{"service":"auth","status":"ok","version"}`: the release tag, or `dev` for a local build; through the gateway, `GET /auth/v1/healthz` with an API key |
 
 The `/admin` and `/invite` routes serve Studio and server code. They only accept the `service_role` role, read from the `X-Baseveo-Role` header set by the gateway: 401 `missing_identity` without this header, 403 `forbidden` for `anon` or a signed-in user. The list goes from newest to oldest; `email` filters on part of the address, case-insensitively; `anonymous=true` keeps only anonymous users, `false` only the others; `per_page` is at most 1000. Creating a user applies the same rules as sign-up. Deleting a user deletes their sessions: their refresh tokens stop working, but their access tokens stay valid until they expire.
 
