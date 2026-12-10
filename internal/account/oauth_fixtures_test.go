@@ -31,23 +31,33 @@ var testCodeChallenge = func() string {
 
 // fakeOAuthProvider returns a fixed profile and records what the service sent it.
 type fakeOAuthProvider struct {
-	mutex         sync.Mutex
-	profile       oauth.Profile
-	err           error
-	codeVerifiers []string
-	redirectURIs  []string
+	mutex   sync.Mutex
+	profile oauth.Profile
+	err     error
+	// authorizationErr makes AuthorizationURL fail, as when a provider cannot be discovered.
+	authorizationErr error
+	codeVerifiers    []string
+	nonces           []string
+	redirectURIs     []string
 }
 
-func (provider *fakeOAuthProvider) AuthorizationURL(state, codeChallenge, redirectURI string) string {
-	query := url.Values{"state": {state}, "code_challenge": {codeChallenge}, "redirect_uri": {redirectURI}}
-	return "https://provider.example.com/authorize?" + query.Encode()
+func (provider *fakeOAuthProvider) AuthorizationURL(_ context.Context, authorization oauth.AuthorizationRequest) (string, error) {
+	if provider.authorizationErr != nil {
+		return "", provider.authorizationErr
+	}
+	query := url.Values{
+		"state": {authorization.State}, "code_challenge": {authorization.CodeChallenge},
+		"nonce": {authorization.Nonce}, "redirect_uri": {authorization.RedirectURI},
+	}
+	return "https://provider.example.com/authorize?" + query.Encode(), nil
 }
 
-func (provider *fakeOAuthProvider) Exchange(_ context.Context, _, codeVerifier, redirectURI string) (oauth.Profile, error) {
+func (provider *fakeOAuthProvider) Exchange(_ context.Context, exchange oauth.CodeExchange) (oauth.Profile, error) {
 	provider.mutex.Lock()
 	defer provider.mutex.Unlock()
-	provider.codeVerifiers = append(provider.codeVerifiers, codeVerifier)
-	provider.redirectURIs = append(provider.redirectURIs, redirectURI)
+	provider.codeVerifiers = append(provider.codeVerifiers, exchange.CodeVerifier)
+	provider.nonces = append(provider.nonces, exchange.Nonce)
+	provider.redirectURIs = append(provider.redirectURIs, exchange.RedirectURI)
 	return provider.profile, provider.err
 }
 

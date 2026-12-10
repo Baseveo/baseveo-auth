@@ -1,6 +1,7 @@
 // Package oauth talks to OAuth providers: it builds their authorization URLs, exchanges their
-// codes for access tokens and reads the signed-in account's profile. It uses only the standard
-// library, so that adding sign-in providers adds no dependency.
+// codes for access tokens and reads the signed-in account's profile. Besides the standard library
+// it only uses golang-jwt, which the service already needs, to check OpenID Connect ID tokens, so
+// that adding sign-in providers adds no dependency.
 package oauth
 
 import (
@@ -41,6 +42,25 @@ type Profile struct {
 type Credentials struct {
 	ClientID     string
 	ClientSecret string
+}
+
+// AuthorizationRequest is what the authorization URL carries to the provider.
+type AuthorizationRequest struct {
+	State string
+	// CodeChallenge is our own PKCE challenge towards the provider.
+	CodeChallenge string
+	// Nonce binds the OpenID Connect ID token to this sign-in; plain OAuth providers ignore it.
+	Nonce       string
+	RedirectURI string
+}
+
+// CodeExchange is what the service knows when the provider sends the browser back.
+type CodeExchange struct {
+	Code         string
+	CodeVerifier string
+	// Nonce is the one sent in the AuthorizationRequest of the same sign-in.
+	Nonce       string
+	RedirectURI string
 }
 
 // Endpoints are a provider's URLs; tests point them at fakes.
@@ -93,43 +113,42 @@ func NewGitHub(credentials Credentials, endpoints Endpoints, client *http.Client
 	}
 }
 
-// AuthorizationURL is where the browser goes to sign in at the provider. codeChallenge is our
-// own PKCE challenge towards the provider.
-func (provider *Provider) AuthorizationURL(state, codeChallenge, redirectURI string) string {
+// AuthorizationURL is where the browser goes to sign in at the provider.
+func (provider *Provider) AuthorizationURL(_ context.Context, authorization AuthorizationRequest) (string, error) {
+	return authorizationURL(provider.endpoints.Authorization, provider.credentials.ClientID, provider.scope, authorization), nil
+}
+
+// authorizationURL adds the authorization code request with PKCE to endpoint. The nonce is sent
+// only when there is one.
+func authorizationURL(endpoint, clientID, scope string, authorization AuthorizationRequest) string {
 	query := url.Values{
-		"client_id":             {provider.credentials.ClientID},
-		"redirect_uri":          {redirectURI},
+		"client_id":             {clientID},
+		"redirect_uri":          {authorization.RedirectURI},
 		"response_type":         {"code"},
-		"scope":                 {provider.scope},
-		"state":                 {state},
-		"code_challenge":        {codeChallenge},
+		"scope":                 {scope},
+		"state":                 {authorization.State},
+		"code_challenge":        {authorization.CodeChallenge},
 		"code_challenge_method": {"S256"},
 	}
-	return provider.endpoints.Authorization + "?" + query.Encode()
+	if authorization.Nonce != "" {
+		query.Set("nonce", authorization.Nonce)
+	}
+	separator := "?"
+	if strings.Contains(endpoint, "?") {
+		separator = "&"
+	}
+	return endpoint + separator + query.Encode()
 }
 
 // Exchange trades the provider's code for an access token and reads the account's profile.
-func (provider *Provider) Exchange(ctx context.Context, code, codeVerifier, redirectURI string) (Profile, error) {
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {code},
-		"redirect_uri":  {redirectURI},
-		"client_id":     {provider.credentials.ClientID},
-		"client_secret": {provider.credentials.ClientSecret},
-		"code_verifier": {codeVerifier},
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.endpoints.Token, strings.NewReader(form.Encode()))
-	if err != nil {
-		return Profile{}, fmt.Errorf("build %s token request: %w", provider.name, err)
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
+func (provider *Provider) Exchange(ctx context.Context, exchange CodeExchange) (Profile, error) {
 	var token struct {
 		AccessToken string `json:"access_token"`
 		// GitHub answers 200 with an error field when the code is wrong.
 		Error string `json:"error"`
 	}
-	if err := provider.send(request, &token); err != nil {
+	request := tokenRequest{endpoint: provider.endpoints.Token, credentials: provider.credentials, exchange: exchange}
+	if err := request.send(ctx, provider.client, &token); err != nil {
 		return Profile{}, fmt.Errorf("exchange %s code: %w", provider.name, err)
 	}
 	if token.Error != "" || token.AccessToken == "" {
@@ -189,19 +208,59 @@ func readGitHubProfile(ctx context.Context, provider *Provider, accessToken stri
 }
 
 func (provider *Provider) get(ctx context.Context, endpoint, accessToken string, target any) error {
+	return getJSON(ctx, provider.client, endpoint, accessToken, target)
+}
+
+// tokenRequest is the authorization code grant sent to a token endpoint.
+type tokenRequest struct {
+	endpoint    string
+	credentials Credentials
+	exchange    CodeExchange
+	// basicAuthentication sends the client credentials in the Authorization header
+	// (client_secret_basic) rather than in the form (client_secret_post).
+	basicAuthentication bool
+}
+
+func (token tokenRequest) send(ctx context.Context, client *http.Client, target any) error {
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {token.exchange.Code},
+		"redirect_uri":  {token.exchange.RedirectURI},
+		"client_id":     {token.credentials.ClientID},
+		"code_verifier": {token.exchange.CodeVerifier},
+	}
+	if !token.basicAuthentication {
+		form.Set("client_secret", token.credentials.ClientSecret)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, token.endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fmt.Errorf("build token request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if token.basicAuthentication {
+		// RFC 6749 section 2.3.1: both parts are form-encoded before going into the header.
+		request.SetBasicAuth(url.QueryEscape(token.credentials.ClientID), url.QueryEscape(token.credentials.ClientSecret))
+	}
+	return send(client, request, target)
+}
+
+// getJSON reads a JSON document, with the access token when there is one.
+func getJSON(ctx context.Context, client *http.Client, endpoint, accessToken string, target any) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}
-	request.Header.Set("Authorization", "Bearer "+accessToken)
-	return provider.send(request, target)
+	if accessToken != "" {
+		request.Header.Set("Authorization", "Bearer "+accessToken)
+	}
+	return send(client, request, target)
 }
 
 // send runs the request and decodes a JSON answer. GitHub refuses API calls without a User-Agent.
-func (provider *Provider) send(request *http.Request, target any) error {
+func send(client *http.Client, request *http.Request, target any) error {
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "baseveo-auth")
-	response, err := provider.client.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return fmt.Errorf("call %s: %w", request.URL.Host, err)
 	}

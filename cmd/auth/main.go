@@ -125,7 +125,7 @@ func run() error {
 	if settings.OAuth != nil {
 		dependencies.PublicURL = settings.OAuth.PublicURL
 		dependencies.AdditionalRedirectURLs = settings.AdditionalRedirectURLs
-		dependencies.OAuthProviders = oauthProviders(settings.OAuth.Providers)
+		dependencies.OAuthProviders = oauthProviders(settings.OAuth)
 	}
 	service, err := account.NewService(dependencies)
 	if err != nil {
@@ -174,14 +174,17 @@ func run() error {
 }
 
 // oauthProviders builds the configured OAuth providers, which share one HTTP client.
-func oauthProviders(credentials map[string]oauth.Credentials) map[string]account.OAuthProvider {
+func oauthProviders(settings *config.OAuthConfig) map[string]account.OAuthProvider {
 	client := oauth.NewHTTPClient(oauthTimeout)
 	providers := map[string]account.OAuthProvider{}
-	if google, found := credentials["google"]; found {
+	if google, found := settings.Providers["google"]; found {
 		providers["google"] = oauth.NewGoogle(google, oauth.GoogleEndpoints, client)
 	}
-	if github, found := credentials["github"]; found {
+	if github, found := settings.Providers["github"]; found {
 		providers["github"] = oauth.NewGitHub(github, oauth.GitHubEndpoints, client)
+	}
+	for _, oidc := range settings.OIDCProviders {
+		providers[oidc.Name] = oauth.NewOIDC(oidc, client, time.Now)
 	}
 	return providers
 }

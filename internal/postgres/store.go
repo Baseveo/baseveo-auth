@@ -674,9 +674,9 @@ func (store *Store) UseOneTimeCode(ctx context.Context, userID string, purpose a
 // SaveOAuthFlow stores an OAuth sign-in waiting for the provider's redirect.
 func (store *Store) SaveOAuthFlow(ctx context.Context, flow account.OAuthFlow) error {
 	_, err := store.pool.Exec(ctx, `
-		INSERT INTO auth.oauth_flows (state_hash, provider, redirect_to, code_challenge, provider_code_verifier, created_at, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		flow.StateHash, flow.Provider, flow.RedirectTo, flow.CodeChallenge, flow.ProviderCodeVerifier, flow.CreatedAt, flow.ExpiresAt,
+		INSERT INTO auth.oauth_flows (state_hash, provider, redirect_to, code_challenge, provider_code_verifier, nonce, created_at, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		flow.StateHash, flow.Provider, flow.RedirectTo, flow.CodeChallenge, flow.ProviderCodeVerifier, flow.Nonce, flow.CreatedAt, flow.ExpiresAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert OAuth flow: %w", err)
@@ -690,9 +690,9 @@ func (store *Store) TakeOAuthFlow(ctx context.Context, stateHash []byte, now tim
 	err := store.pool.QueryRow(ctx, `
 		DELETE FROM auth.oauth_flows
 		WHERE state_hash = $1 AND expires_at > $2
-		RETURNING provider, redirect_to, code_challenge, provider_code_verifier, created_at, expires_at`,
+		RETURNING provider, redirect_to, code_challenge, provider_code_verifier, nonce, created_at, expires_at`,
 		stateHash, now,
-	).Scan(&flow.Provider, &flow.RedirectTo, &flow.CodeChallenge, &flow.ProviderCodeVerifier, &flow.CreatedAt, &flow.ExpiresAt)
+	).Scan(&flow.Provider, &flow.RedirectTo, &flow.CodeChallenge, &flow.ProviderCodeVerifier, &flow.Nonce, &flow.CreatedAt, &flow.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return account.OAuthFlow{}, account.ErrInvalidOAuthState
 	}
