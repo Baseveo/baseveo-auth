@@ -54,15 +54,14 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	require.NotNil(t, settings.SigningKey)
 	assert.Equal(t, validSigningKey, settings.SigningKey.Encode())
 	assert.Equal(t, config.Config{
-		Port:                     "8001",
-		DatabaseURL:              "postgres://localhost/baseveo",
-		SigningKey:               settings.SigningKey,
-		GatewaySecret:            validGatewaySecret,
-		JWTIssuer:                "baseveo-auth",
-		AccessTokenLifetime:      15 * time.Minute,
-		RefreshTokenLifetime:     30 * 24 * time.Hour,
-		PasswordMinLength:        15,
-		UnconfirmedUserRetention: 7 * 24 * time.Hour,
+		Port:                 "8001",
+		DatabaseURL:          "postgres://localhost/baseveo",
+		SigningKey:           settings.SigningKey,
+		GatewaySecret:        validGatewaySecret,
+		JWTIssuer:            "baseveo-auth",
+		AccessTokenLifetime:  15 * time.Minute,
+		RefreshTokenLifetime: 30 * 24 * time.Hour,
+		PasswordMinLength:    15,
 	}, settings)
 }
 
@@ -472,8 +471,9 @@ func TestLoadReadsTheUnconfirmedUserRetention(t *testing.T) {
 		value    string
 		expected time.Duration
 	}{
-		{name: "unset", value: "", expected: 7 * 24 * time.Hour},
+		{name: "unset keeps them", value: "", expected: 0},
 		{name: "kept forever", value: "0", expected: 0},
+		{name: "a week", value: "168h", expected: 7 * 24 * time.Hour},
 		{name: "lowest", value: "24h", expected: 24 * time.Hour},
 		{name: "longer", value: "720h", expected: 30 * 24 * time.Hour},
 	}
