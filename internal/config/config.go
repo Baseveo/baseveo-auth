@@ -353,12 +353,14 @@ func redirectURLs(lookup func(string) (string, bool), name string) ([]*url.URL, 
 
 func loadEmail(lookup func(string) (string, bool)) (*EmailConfig, []error) {
 	var problems []error
-	confirmationRequired, err := strconv.ParseBool(valueOr(lookup, "EMAIL_CONFIRMATION_REQUIRED", "false"))
+	host := valueOr(lookup, "SMTP_HOST", "")
+	// Required by default when emails can be sent: without it, sign-up reveals which addresses
+	// have an account.
+	confirmationRequired, err := strconv.ParseBool(valueOr(lookup, "EMAIL_CONFIRMATION_REQUIRED", strconv.FormatBool(host != "")))
 	if err != nil {
 		problems = append(problems, errors.New("EMAIL_CONFIRMATION_REQUIRED must be true or false"))
 	}
 
-	host := valueOr(lookup, "SMTP_HOST", "")
 	if host == "" {
 		if confirmationRequired {
 			problems = append(problems, errors.New("EMAIL_CONFIRMATION_REQUIRED needs SMTP_HOST, to send the confirmation links"))

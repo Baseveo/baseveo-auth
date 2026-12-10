@@ -10,7 +10,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 
 | Method and route | Body | Response |
 | --- | --- | --- |
-| `POST /signup` | `{"email", "password", "data"}`; `data`, optional, becomes `user_metadata` | 201 and a session; 202 `{"confirmation_sent": true}` if confirmation is mandatory |
+| `POST /signup` | `{"email", "password", "data"}`; `data`, optional, becomes `user_metadata` | 201 and a session; 202 `{"confirmation_sent": true}` if confirmation is mandatory (the default when SMTP is configured), even for an address already taken |
 | `POST /token?grant_type=password` | `{"email", "password"}` | 200 and a session |
 | `POST /token?grant_type=refresh_token` | `{"refresh_token"}` | 200 and a new session |
 | `POST /token?grant_type=pkce` | `{"auth_code", "code_verifier"}` | 200 and a session, after an OAuth sign-in |
@@ -142,9 +142,9 @@ The link and the code of the same email can only be used once between them; they
 
 When a still unconfirmed account is confirmed by a sign-in or reset email, rather than by its sign-up email, its password is erased and its sessions are revoked: someone who registered another person's address thus loses access.
 
-With `EMAIL_CONFIRMATION_REQUIRED=true`, sign-up returns no session and a password sign-in to an unconfirmed account answers `email_not_confirmed`. Sign-up then answers 202 even for an address that is already taken, so accounts are not revealed. Accounts created through `POST /admin/users` are confirmed automatically.
+When SMTP is configured, confirmation is mandatory unless `EMAIL_CONFIRMATION_REQUIRED=false`: sign-up returns no session and a password sign-in to an unconfirmed account answers `email_not_confirmed`. Sign-up answers 202 with the same body whether the address is new or already taken, so accounts are not revealed; for a taken address that is not confirmed yet, a new confirmation email goes out, and a confirmed account receives nothing. Accounts created through `POST /admin/users` are confirmed automatically.
 
-Without mandatory confirmation, `POST /signup` answers 409 `email_taken` to an address that is already registered. An identical response in both cases is impossible: a successful sign-up opens a session, which cannot be handed out for an existing account. GoTrue does the same. An application that does not want to reveal its accounts enables `EMAIL_CONFIRMATION_REQUIRED`; in the other case, the gateway's rate limit slows enumeration.
+Without mandatory confirmation, either because SMTP is not configured or because `EMAIL_CONFIRMATION_REQUIRED=false`, `POST /signup` answers 409 `email_taken` to an address that is already registered, and the service logs a warning at startup. An identical response in both cases is impossible: a successful sign-up opens a session, which cannot be handed out for an existing account, and without an email nothing else can tell the owner of the address apart from someone else. GoTrue does the same. The gateway's rate limit then only slows enumeration; set up SMTP and keep confirmation mandatory in production.
 
 Emails are sent in the background, after the response: a sending failure shows up in the service's logs, not in the response.
 
@@ -224,7 +224,7 @@ On first sign-in, an existing account with the same address receives the provide
 | `OAUTH_<NAME>_ISSUER` | required for each OpenID Connect provider | Issuer URL, in https (http only on `localhost`, for development) |
 | `OAUTH_<NAME>_CLIENT_ID`, `OAUTH_<NAME>_CLIENT_SECRET` | required for each OpenID Connect provider | Baseveo's client at the provider |
 | `OAUTH_<NAME>_SCOPES` | `email` | Scopes requested besides `openid`, separated by commas or spaces |
-| `EMAIL_CONFIRMATION_REQUIRED` | `false` | `true` refuses sign-in until the address is confirmed; requires `SMTP_HOST` |
+| `EMAIL_CONFIRMATION_REQUIRED` | `true` with `SMTP_HOST`, `false` without | `true` refuses sign-in until the address is confirmed, and keeps sign-up from revealing accounts; requires `SMTP_HOST`. `false` opens a session at sign-up but answers 409 `email_taken` to a registered address |
 | `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
 | `ANONYMOUS_SIGN_IN_ENABLED` | `false` | `true` opens `POST /anonymous` |
 | `PORT` | `8001` | Listening port |
