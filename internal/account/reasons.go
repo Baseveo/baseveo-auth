@@ -53,6 +53,13 @@ var (
 	}
 )
 
+// ErrEmailRedirectNotWeb refuses an application address (myapp://) as the redirect_to of an
+// email link: see emailRedirect.
+var ErrEmailRedirectNotWeb = &ReasonError{
+	Kind: ErrRedirectNotAllowed, Reason: "redirect_not_web",
+	Message: "email links only open http or https addresses: use a universal link or an app link for a mobile application",
+}
+
 // Reasons a password breaks the strength rules.
 const (
 	ReasonPasswordTooShort      = "password_too_short"

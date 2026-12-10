@@ -68,6 +68,8 @@ type signUpRequest struct {
 	Password string `json:"password"`
 	// Data becomes the user's user_metadata.
 	Data Metadata `json:"data"`
+	// RedirectTo is the page the confirmation link opens instead of SITE_URL.
+	RedirectTo string `json:"redirect_to"`
 }
 
 type refreshRequest struct {
@@ -87,8 +89,10 @@ type verifyRequest struct {
 	Code  string `json:"code"`
 }
 
+// emailRequest asks for a link by email; RedirectTo is the page it opens instead of SITE_URL.
 type emailRequest struct {
-	Email string `json:"email"`
+	Email      string `json:"email"`
+	RedirectTo string `json:"redirect_to"`
 }
 
 type magicLinkRequest struct {
@@ -96,13 +100,16 @@ type magicLinkRequest struct {
 	// CreateUser defaults to true when absent.
 	CreateUser *bool `json:"create_user"`
 	// Data becomes the user_metadata of a user created here.
-	Data Metadata `json:"data"`
+	Data       Metadata `json:"data"`
+	RedirectTo string   `json:"redirect_to"`
 }
 
 type updateUserRequest struct {
 	Password *string  `json:"password"`
 	Email    *string  `json:"email"`
 	Data     Metadata `json:"data"`
+	// RedirectTo is the page the email change link opens instead of SITE_URL.
+	RedirectTo string `json:"redirect_to"`
 }
 
 type userResponse struct {
@@ -152,8 +159,8 @@ func reasonOf(err error) string {
 	return ""
 }
 
-// writeCredentialsError answers the refusals of a new email, password or metadata, at sign-up
-// and in the administration routes. It reports false when err is none of them.
+// writeCredentialsError answers the refusals of a new email, password, metadata or redirect_to,
+// at sign-up and in the administration routes. It reports false when err is none of them.
 func writeCredentialsError(writer http.ResponseWriter, err error) bool {
 	var (
 		metadataError *MetadataError
@@ -172,10 +179,20 @@ func writeCredentialsError(writer http.ResponseWriter, err error) bool {
 		writeWeakPassword(writer, err)
 	case errors.Is(err, ErrEmailTaken):
 		httperror.Write(writer, http.StatusConflict, httperror.Response{Error: "email_taken", Message: ErrEmailTaken.Error(), Parameter: "email"})
+	case errors.Is(err, ErrRedirectNotAllowed):
+		writeInvalidRedirect(writer, err)
 	default:
 		return false
 	}
 	return true
+}
+
+// writeInvalidRedirect refuses the redirect_to of a request, with reason redirect_not_web for an
+// application address in an email link.
+func writeInvalidRedirect(writer http.ResponseWriter, err error) {
+	httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+		Error: "invalid_redirect", Reason: reasonOf(err), Message: err.Error(), Parameter: "redirect_to",
+	})
 }
 
 func writeWeakPassword(writer http.ResponseWriter, err error) {
@@ -190,7 +207,7 @@ func (handler *Handler) signUp(writer http.ResponseWriter, request *http.Request
 		return
 	}
 
-	result, err := handler.service.SignUp(request.Context(), body.Email, body.Password, body.Data)
+	result, err := handler.service.SignUp(request.Context(), body.Email, body.Password, body.Data, body.RedirectTo)
 	switch {
 	case writeCredentialsError(writer, err):
 	case err != nil:
@@ -376,7 +393,7 @@ func (handler *Handler) resend(writer http.ResponseWriter, request *http.Request
 	if !bodyDecoder.Decode(writer, request, &body) {
 		return
 	}
-	writeEmailResult(writer, request, handler.service.ResendConfirmation(request.Context(), body.Email))
+	writeEmailResult(writer, request, handler.service.ResendConfirmation(request.Context(), body.Email, body.RedirectTo))
 }
 
 func (handler *Handler) recover(writer http.ResponseWriter, request *http.Request) {
@@ -384,7 +401,7 @@ func (handler *Handler) recover(writer http.ResponseWriter, request *http.Reques
 	if !bodyDecoder.Decode(writer, request, &body) {
 		return
 	}
-	writeEmailResult(writer, request, handler.service.RequestPasswordRecovery(request.Context(), body.Email))
+	writeEmailResult(writer, request, handler.service.RequestPasswordRecovery(request.Context(), body.Email, body.RedirectTo))
 }
 
 func (handler *Handler) requestMagicLink(writer http.ResponseWriter, request *http.Request) {
@@ -393,7 +410,7 @@ func (handler *Handler) requestMagicLink(writer http.ResponseWriter, request *ht
 		return
 	}
 	createUser := body.CreateUser == nil || *body.CreateUser
-	writeEmailResult(writer, request, handler.service.RequestMagicLink(request.Context(), body.Email, createUser, body.Data))
+	writeEmailResult(writer, request, handler.service.RequestMagicLink(request.Context(), body.Email, createUser, body.Data, body.RedirectTo))
 }
 
 // writeUnknownLinkType refuses a link type, listing the accepted ones.
@@ -420,6 +437,8 @@ func writeEmailResult(writer http.ResponseWriter, request *http.Request, err err
 		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())
 	case errors.Is(err, ErrInvalidEmail):
 		httperror.Write(writer, http.StatusUnprocessableEntity, httperror.Response{Error: "invalid_email", Message: ErrInvalidEmail.Error(), Parameter: "email"})
+	case errors.Is(err, ErrRedirectNotAllowed):
+		writeInvalidRedirect(writer, err)
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:

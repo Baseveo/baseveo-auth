@@ -15,7 +15,7 @@ const newPassword = "a brand new long password"
 // signUpAndReadLink signs Alice up with email on and returns the token of her confirmation link.
 func signUpAndReadLink(t *testing.T, fixture fixture) string {
 	t.Helper()
-	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil)
+	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil, "")
 	require.NoError(t, err)
 	messages := fixture.mailer.messages()
 	require.Len(t, messages, 1)
@@ -26,7 +26,7 @@ func signUpAndReadLink(t *testing.T, fixture fixture) string {
 func TestSignUpEmailsAConfirmationLinkToTheApplication(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 
-	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil)
+	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil, "")
 
 	require.NoError(t, err)
 	messages := fixture.mailer.messages()
@@ -51,7 +51,7 @@ func TestSignUpSendsNoEmailWhenEmailIsOff(t *testing.T) {
 func TestSignUpStillOpensASessionWhenConfirmationIsOptional(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 
-	result, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil)
+	result, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil, "")
 
 	require.NoError(t, err)
 	assert.NotNil(t, result.Session)
@@ -60,7 +60,7 @@ func TestSignUpStillOpensASessionWhenConfirmationIsOptional(t *testing.T) {
 func TestSignUpOpensNoSessionWhenConfirmationIsRequired(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailConfirmationRequired)
 
-	result, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil)
+	result, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil, "")
 
 	require.NoError(t, err)
 	assert.Nil(t, result.Session)
@@ -72,7 +72,7 @@ func TestSignUpHidesAConfirmedAccountWhenConfirmationIsRequired(t *testing.T) {
 	_, err := fixture.service.CreateUser(t.Context(), aliceEmail, alicePassword)
 	require.NoError(t, err)
 
-	result, err := fixture.service.SignUp(t.Context(), aliceEmail, "another long password", nil)
+	result, err := fixture.service.SignUp(t.Context(), aliceEmail, "another long password", nil, "")
 
 	require.NoError(t, err)
 	assert.Nil(t, result.Session)
@@ -81,11 +81,11 @@ func TestSignUpHidesAConfirmedAccountWhenConfirmationIsRequired(t *testing.T) {
 
 func TestSigningUpAgainResendsTheLinkOfAnUnconfirmedAccount(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailConfirmationRequired)
-	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil)
+	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil, "")
 	require.NoError(t, err)
 	fixture.clock.Advance(2 * time.Minute)
 
-	_, err = fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil)
+	_, err = fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil, "")
 
 	require.NoError(t, err)
 	assert.Len(t, fixture.mailer.messages(), 2)
@@ -93,7 +93,7 @@ func TestSigningUpAgainResendsTheLinkOfAnUnconfirmedAccount(t *testing.T) {
 
 func TestSignInIsRefusedUntilTheEmailIsConfirmed(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailConfirmationRequired)
-	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil)
+	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil, "")
 	require.NoError(t, err)
 
 	_, err = fixture.service.SignInWithPassword(t.Context(), aliceEmail, alicePassword)
@@ -103,7 +103,7 @@ func TestSignInIsRefusedUntilTheEmailIsConfirmed(t *testing.T) {
 
 func TestSignInWithAWrongPasswordDoesNotRevealAnUnconfirmedAccount(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailConfirmationRequired)
-	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil)
+	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil, "")
 	require.NoError(t, err)
 
 	_, err = fixture.service.SignInWithPassword(t.Context(), aliceEmail, "wrong password")
@@ -158,7 +158,7 @@ func TestANewLinkMakesTheEarlierOneUnusable(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 	earlierToken := signUpAndReadLink(t, fixture)
 	fixture.clock.Advance(2 * time.Minute)
-	require.NoError(t, fixture.service.ResendConfirmation(t.Context(), aliceEmail))
+	require.NoError(t, fixture.service.ResendConfirmation(t.Context(), aliceEmail, ""))
 
 	_, err := fixture.service.Verify(t.Context(), account.PurposeEmailConfirmation, earlierToken)
 
@@ -170,7 +170,7 @@ func TestLinksAreEmailedAtMostOncePerMinute(t *testing.T) {
 	signUpAndReadLink(t, fixture)
 	fixture.clock.Advance(30 * time.Second)
 
-	err := fixture.service.ResendConfirmation(t.Context(), aliceEmail)
+	err := fixture.service.ResendConfirmation(t.Context(), aliceEmail, "")
 
 	require.NoError(t, err)
 	assert.Len(t, fixture.mailer.messages(), 1)
@@ -181,7 +181,7 @@ func TestResendingToAConfirmedAccountSendsNothing(t *testing.T) {
 	_, err := fixture.service.CreateUser(t.Context(), aliceEmail, alicePassword)
 	require.NoError(t, err)
 
-	err = fixture.service.ResendConfirmation(t.Context(), aliceEmail)
+	err = fixture.service.ResendConfirmation(t.Context(), aliceEmail, "")
 
 	require.NoError(t, err)
 	assert.Empty(t, fixture.mailer.messages())
@@ -192,7 +192,7 @@ func TestPasswordRecoveryEmailsAResetLink(t *testing.T) {
 	_, err := fixture.service.CreateUser(t.Context(), aliceEmail, alicePassword)
 	require.NoError(t, err)
 
-	err = fixture.service.RequestPasswordRecovery(t.Context(), "Alice@Example.com")
+	err = fixture.service.RequestPasswordRecovery(t.Context(), "Alice@Example.com", "")
 
 	require.NoError(t, err)
 	messages := fixture.mailer.messages()
@@ -205,7 +205,7 @@ func TestPasswordRecoveryEmailsAResetLink(t *testing.T) {
 func TestPasswordRecoveryForAnUnknownEmailSucceedsWithoutSendingAnything(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 
-	err := fixture.service.RequestPasswordRecovery(t.Context(), "bob@example.com")
+	err := fixture.service.RequestPasswordRecovery(t.Context(), "bob@example.com", "")
 
 	require.NoError(t, err)
 	assert.Empty(t, fixture.mailer.messages())
@@ -215,7 +215,7 @@ func TestARecoveryLinkExpiresAfterOneHour(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 	_, err := fixture.service.CreateUser(t.Context(), aliceEmail, alicePassword)
 	require.NoError(t, err)
-	require.NoError(t, fixture.service.RequestPasswordRecovery(t.Context(), aliceEmail))
+	require.NoError(t, fixture.service.RequestPasswordRecovery(t.Context(), aliceEmail, ""))
 	_, token := linkToken(t, fixture.mailer.messages()[0])
 	fixture.clock.Advance(time.Hour)
 
@@ -226,10 +226,10 @@ func TestARecoveryLinkExpiresAfterOneHour(t *testing.T) {
 
 func TestARecoveryLinkConfirmsTheEmail(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailConfirmationRequired)
-	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil)
+	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil, "")
 	require.NoError(t, err)
 	fixture.clock.Advance(2 * time.Minute)
-	require.NoError(t, fixture.service.RequestPasswordRecovery(t.Context(), aliceEmail))
+	require.NoError(t, fixture.service.RequestPasswordRecovery(t.Context(), aliceEmail, ""))
 	_, token := linkToken(t, fixture.mailer.messages()[1])
 
 	verified, err := fixture.service.Verify(t.Context(), account.PurposePasswordRecovery, token)
@@ -244,10 +244,10 @@ func TestEmailFeaturesAreRefusedWhenEmailIsOff(t *testing.T) {
 		send func(fixture fixture, t *testing.T) error
 	}{
 		{name: "resend confirmation", send: func(fixture fixture, t *testing.T) error {
-			return fixture.service.ResendConfirmation(t.Context(), aliceEmail)
+			return fixture.service.ResendConfirmation(t.Context(), aliceEmail, "")
 		}},
 		{name: "password recovery", send: func(fixture fixture, t *testing.T) error {
-			return fixture.service.RequestPasswordRecovery(t.Context(), aliceEmail)
+			return fixture.service.RequestPasswordRecovery(t.Context(), aliceEmail, "")
 		}},
 	}
 

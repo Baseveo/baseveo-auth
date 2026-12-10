@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"fmt"
+	"net/url"
 
 	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
 )
@@ -14,6 +15,8 @@ type UserUpdate struct {
 	Email *string
 	// Data is merged into user_metadata.
 	Data Metadata
+	// RedirectTo, when not empty, is the page the email change link opens instead of SITE_URL.
+	RedirectTo string
 }
 
 // UpdateUser applies update for a signed-in user. Every field is checked before anything
@@ -51,6 +54,10 @@ func (service *Service) UpdateUser(ctx context.Context, caller Caller, update Us
 			return User{}, err
 		}
 	}
+	page, err := service.emailRedirect(update.RedirectTo)
+	if err != nil {
+		return User{}, err
+	}
 	if update.Password != nil {
 		if err := checkPasswordStrength(*update.Password, current.Email); err != nil {
 			return User{}, err
@@ -65,7 +72,7 @@ func (service *Service) UpdateUser(ctx context.Context, caller Caller, update Us
 	// The email change goes first: it is the one step that can still be refused, when a link
 	// was sent less than a minute ago.
 	if newEmail != "" && newEmail != current.Email {
-		if err := service.requestEmailChange(ctx, current, newEmail); err != nil {
+		if err := service.requestEmailChange(ctx, current, newEmail, page); err != nil {
 			return User{}, err
 		}
 	}
@@ -88,10 +95,10 @@ func (service *Service) UpdateUser(ctx context.Context, caller Caller, update Us
 	return service.findUser(ctx, userID)
 }
 
-// requestEmailChange sends a link to newEmail and a notice to the current address, if any, and
+// requestEmailChange sends a link that opens page to newEmail and a notice to the current address, if any, and
 // records the pending address. A link sent less than a minute ago gives ErrTooManyEmails: the caller is
 // signed in and asked for it, so telling them reveals nothing.
-func (service *Service) requestEmailChange(ctx context.Context, current User, newEmail string) error {
+func (service *Service) requestEmailChange(ctx context.Context, current User, newEmail string, page *url.URL) error {
 	issued, err := service.issueLink(ctx, current.ID, PurposeEmailChange, newEmail, true)
 	if err != nil {
 		return err
@@ -104,7 +111,7 @@ func (service *Service) requestEmailChange(ctx context.Context, current User, ne
 	if err != nil {
 		return fmt.Errorf("record pending email: %w", err)
 	}
-	link := emailtemplate.Data{Email: current.Email, NewEmail: newEmail, Link: service.linkURL(PurposeEmailChange, issued.Token), Code: issued.Code}
+	link := emailtemplate.Data{Email: current.Email, NewEmail: newEmail, Link: service.linkURL(PurposeEmailChange, issued.Token, page), Code: issued.Code}
 	if err := service.sendEmail(ctx, emailtemplate.EmailChange, newEmail, link); err != nil {
 		return fmt.Errorf("send email change link: %w", err)
 	}

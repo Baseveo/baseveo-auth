@@ -199,7 +199,7 @@ func TestMalformedBodiesSayWhatIsWrongAndWhere(t *testing.T) {
 			body: `{"emial":"alice@example.com","password":"correct horse battery staple"}`,
 			expected: detailedError{
 				Error: "invalid_request", Reason: "unknown_field", Message: `unknown field "emial"`,
-				Parameter: "emial", Expected: []string{"email", "password", "data"}, Suggestion: "email",
+				Parameter: "emial", Expected: []string{"email", "password", "data", "redirect_to"}, Suggestion: "email",
 			},
 		},
 		{

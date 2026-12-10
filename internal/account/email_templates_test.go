@@ -42,7 +42,7 @@ func newFixtureWithCustomTemplates(t *testing.T) fixture {
 func TestTheConfirmationEmailUsesTheCustomTemplates(t *testing.T) {
 	fixture := newFixtureWithCustomTemplates(t)
 
-	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil)
+	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, nil, "")
 
 	require.NoError(t, err)
 	messages := fixture.mailer.messages()
@@ -63,9 +63,9 @@ func TestEachEmailUsesTheTemplateOfItsKind(t *testing.T) {
 	_, claims := signedInAlice(t, fixture)
 	fixture.clock.Advance(2 * time.Minute)
 
-	require.NoError(t, fixture.service.RequestPasswordRecovery(t.Context(), aliceEmail))
-	require.NoError(t, fixture.service.RequestMagicLink(t.Context(), aliceEmail, false, nil))
-	_, err := fixture.service.Invite(t.Context(), "bob@example.com", nil)
+	require.NoError(t, fixture.service.RequestPasswordRecovery(t.Context(), aliceEmail, ""))
+	require.NoError(t, fixture.service.RequestMagicLink(t.Context(), aliceEmail, false, nil, ""))
+	_, err := fixture.service.Invite(t.Context(), "bob@example.com", nil, "")
 	require.NoError(t, err)
 	_, err = fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo(newAliceEmail)})
 	require.NoError(t, err)

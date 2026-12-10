@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"net/url"
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
@@ -162,8 +163,9 @@ func (service *Service) claimAddress(ctx context.Context, user User, lockOutEarl
 // RequestMagicLink emails a sign-in link and code. With createUser, an unknown address gets a
 // new account without a password, with data as its user_metadata; without it, an unknown
 // address gets nothing. It returns nil either way, so that callers learn nothing about which
-// accounts exist.
-func (service *Service) RequestMagicLink(ctx context.Context, email string, createUser bool, data Metadata) error {
+// accounts exist. redirectTo, when not empty, is the page the link opens instead of SITE_URL
+// (see emailRedirect).
+func (service *Service) RequestMagicLink(ctx context.Context, email string, createUser bool, data Metadata, redirectTo string) error {
 	if service.dependencies.Mailer == nil {
 		return ErrEmailDisabled
 	}
@@ -172,6 +174,10 @@ func (service *Service) RequestMagicLink(ctx context.Context, email string, crea
 		return err
 	}
 	if err := data.checkSize("data"); err != nil {
+		return err
+	}
+	page, err := service.emailRedirect(redirectTo)
+	if err != nil {
 		return err
 	}
 
@@ -184,11 +190,11 @@ func (service *Service) RequestMagicLink(ctx context.Context, email string, crea
 		if err != nil {
 			return err
 		}
-		return service.sendLink(ctx, user, PurposeMagicLink)
+		return service.sendLink(ctx, user, PurposeMagicLink, page)
 	case err != nil:
 		return fmt.Errorf("find user: %w", err)
 	default:
-		return service.sendLink(ctx, storedUser.User, PurposeMagicLink)
+		return service.sendLink(ctx, storedUser.User, PurposeMagicLink, page)
 	}
 }
 
@@ -213,23 +219,33 @@ func (service *Service) createPasswordlessUser(ctx context.Context, newUser NewU
 
 // ResendConfirmation sends a new confirmation link. It returns nil whether or not the address
 // belongs to an unconfirmed account, so that callers learn nothing about which accounts exist.
-func (service *Service) ResendConfirmation(ctx context.Context, email string) error {
+// redirectTo, when not empty, is the page the link opens instead of SITE_URL.
+func (service *Service) ResendConfirmation(ctx context.Context, email, redirectTo string) error {
 	if service.dependencies.Mailer == nil {
 		return ErrEmailDisabled
 	}
 	if _, err := normalizeEmail(email); err != nil {
 		return err
 	}
-	return service.resendToExistingUser(ctx, email)
+	page, err := service.emailRedirect(redirectTo)
+	if err != nil {
+		return err
+	}
+	return service.resendToExistingUser(ctx, email, page)
 }
 
 // RequestPasswordRecovery sends a link that signs the user in so they can choose a new password.
-// It returns nil whether or not the address belongs to an account.
-func (service *Service) RequestPasswordRecovery(ctx context.Context, email string) error {
+// It returns nil whether or not the address belongs to an account. redirectTo, when not empty,
+// is the page the link opens instead of SITE_URL.
+func (service *Service) RequestPasswordRecovery(ctx context.Context, email, redirectTo string) error {
 	if service.dependencies.Mailer == nil {
 		return ErrEmailDisabled
 	}
 	normalizedEmail, err := normalizeEmail(email)
+	if err != nil {
+		return err
+	}
+	page, err := service.emailRedirect(redirectTo)
 	if err != nil {
 		return err
 	}
@@ -241,7 +257,7 @@ func (service *Service) RequestPasswordRecovery(ctx context.Context, email strin
 	if err != nil {
 		return fmt.Errorf("find user: %w", err)
 	}
-	return service.sendLink(ctx, storedUser.User, PurposePasswordRecovery)
+	return service.sendLink(ctx, storedUser.User, PurposePasswordRecovery, page)
 }
 
 // ChangePassword sets a new password for a signed-in user, ends their other sessions and cancels
@@ -296,9 +312,9 @@ func (service *Service) cancelEmailChange(ctx context.Context, userID string, no
 	return nil
 }
 
-// resendToExistingUser sends a confirmation link if the address belongs to an unconfirmed account,
-// and does nothing otherwise.
-func (service *Service) resendToExistingUser(ctx context.Context, email string) error {
+// resendToExistingUser sends a confirmation link that opens page if the address belongs to an
+// unconfirmed account, and does nothing otherwise.
+func (service *Service) resendToExistingUser(ctx context.Context, email string, page *url.URL) error {
 	normalizedEmail, err := normalizeEmail(email)
 	if err != nil {
 		return err
@@ -313,13 +329,14 @@ func (service *Service) resendToExistingUser(ctx context.Context, email string) 
 	if !storedUser.EmailConfirmedAt.IsZero() {
 		return nil
 	}
-	return service.sendLink(ctx, storedUser.User, PurposeEmailConfirmation)
+	return service.sendLink(ctx, storedUser.User, PurposeEmailConfirmation, page)
 }
 
-// sendLink stores a new one-time token and code for the user and emails them both.
+// sendLink stores a new one-time token and code for the user and emails them both; the link
+// opens page, or SITE_URL when page is nil.
 // A link sent less than a minute ago means no new email; the caller still reports success, so
 // that the answer does not depend on what was asked before.
-func (service *Service) sendLink(ctx context.Context, user User, purpose Purpose) error {
+func (service *Service) sendLink(ctx context.Context, user User, purpose Purpose, page *url.URL) error {
 	issued, err := service.issueLink(ctx, user.ID, purpose, "", true)
 	if errors.Is(err, ErrTooManyEmails) {
 		return nil
@@ -327,7 +344,7 @@ func (service *Service) sendLink(ctx context.Context, user User, purpose Purpose
 	if err != nil {
 		return err
 	}
-	data := emailtemplate.Data{Email: user.Email, Link: service.linkURL(purpose, issued.Token), Code: issued.Code}
+	data := emailtemplate.Data{Email: user.Email, Link: service.linkURL(purpose, issued.Token, page), Code: issued.Code}
 	if err := service.sendEmail(ctx, emailKind(purpose), user.Email, data); err != nil {
 		return fmt.Errorf("send link: %w", err)
 	}
@@ -401,9 +418,42 @@ func linkLifetime(purpose Purpose) time.Duration {
 	}
 }
 
-// linkURL is the application page that verifies a token of this purpose.
-func (service *Service) linkURL(purpose Purpose, token string) string {
-	link := *service.dependencies.SiteURL
+// emailRedirect checks the redirect_to of a request that sends or generates an email link, and
+// returns the page the link opens instead of SITE_URL; nil, when redirectTo is empty, keeps
+// SITE_URL. It must match SITE_URL or an additional redirect URL, as for OAuth, since the link
+// hands its token to that page.
+//
+// Unlike OAuth, it must be a web address: an application scheme (myapp://) is refused. Any
+// application can claim a scheme, and a link token, unlike an OAuth code, has no PKCE verifier to
+// keep it useless to the wrong one. A mobile application uses a universal link or an app link
+// instead, an https address that the operating system gives only to the application that proves
+// it owns the domain.
+//
+// It is checked before anything else, so that the answer does not depend on which accounts exist.
+func (service *Service) emailRedirect(redirectTo string) (*url.URL, error) {
+	if redirectTo == "" {
+		return nil, nil
+	}
+	target, err := url.Parse(redirectTo)
+	if err != nil || target.User != nil || target.Opaque != "" || target.Host == "" {
+		return nil, ErrRedirectNotAllowed
+	}
+	if target.Scheme != "http" && target.Scheme != "https" {
+		return nil, ErrEmailRedirectNotWeb
+	}
+	if !service.redirectAllowed(target) {
+		return nil, ErrRedirectNotAllowed
+	}
+	return target, nil
+}
+
+// linkURL is the application page that verifies a token of this purpose: page, or SITE_URL
+// when page is nil. The page keeps its own query parameters, apart from type and token.
+func (service *Service) linkURL(purpose Purpose, token string, page *url.URL) string {
+	if page == nil {
+		page = service.dependencies.SiteURL
+	}
+	link := *page
 	query := link.Query()
 	query.Set("type", linkTypeOf(purpose))
 	query.Set("token", token)
