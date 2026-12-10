@@ -34,7 +34,8 @@ type Config struct {
 	RefreshTokenLifetime time.Duration
 	// SiteURL is the application page that email links and OAuth sign-ins lead to; nil when unset.
 	SiteURL *url.URL
-	// AdditionalRedirectURLs are other origins OAuth sign-ins may return to.
+	// AdditionalRedirectURLs are other web origins, and mobile or desktop application addresses
+	// (myapp://callback), that OAuth sign-ins may return to.
 	AdditionalRedirectURLs []*url.URL
 	// Email is nil when SMTP_HOST is not set: the features that send email are then off.
 	Email *EmailConfig
@@ -131,7 +132,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if siteURL == nil && err == nil && needsSiteURL {
 		problems = append(problems, errors.New("SITE_URL must be an absolute http or https URL when SMTP_HOST or an OAuth provider is set: links and redirects open it"))
 	}
-	additionalRedirectURLs, redirectProblems := absoluteURLs(lookup, "ADDITIONAL_REDIRECT_URLS")
+	additionalRedirectURLs, redirectProblems := redirectURLs(lookup, "ADDITIONAL_REDIRECT_URLS")
 	problems = append(problems, redirectProblems...)
 
 	var mfaKey *encryption.Key
@@ -308,8 +309,18 @@ func absoluteURL(lookup func(string) (string, bool), name string) (*url.URL, err
 	return parsed, nil
 }
 
-// absoluteURLs reads a comma-separated list of absolute http or https URLs.
-func absoluteURLs(lookup func(string) (string, bool), name string) ([]*url.URL, []error) {
+// unsafeRedirectSchemes are schemes that browsers run, read locally or hand to other software:
+// a code sent to them would run as script or leave the application.
+var unsafeRedirectSchemes = []string{
+	"about", "blob", "chrome", "chrome-extension", "data", "file", "filesystem", "ftp", "intent",
+	"javascript", "jar", "mailto", "moz-extension", "resource", "sms", "tel", "view-source",
+	"vbscript", "ws", "wss",
+}
+
+// redirectURLs reads a comma-separated list of absolute http or https URLs and of application
+// addresses with their own scheme (myapp://callback, com.example.app:/oauth), as RFC 8252
+// describes for native applications.
+func redirectURLs(lookup func(string) (string, bool), name string) ([]*url.URL, []error) {
 	var (
 		parsedURLs []*url.URL
 		problems   []error
@@ -320,11 +331,22 @@ func absoluteURLs(lookup func(string) (string, bool), name string) ([]*url.URL, 
 			continue
 		}
 		parsed, err := url.Parse(value)
-		if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
-			problems = append(problems, fmt.Errorf("%s must hold absolute http or https URLs, separated by commas", name))
-			continue
+		switch {
+		case err != nil || parsed.Scheme == "" || parsed.User != nil:
+			problems = append(problems, fmt.Errorf("%s must hold absolute http or https URLs or application addresses such as myapp://callback, separated by commas: %q is neither", name, value))
+		case parsed.Scheme == "http" || parsed.Scheme == "https":
+			if parsed.Host == "" {
+				problems = append(problems, fmt.Errorf("%s: %q has no host", name, value))
+				continue
+			}
+			parsedURLs = append(parsedURLs, parsed)
+		case slices.Contains(unsafeRedirectSchemes, parsed.Scheme):
+			problems = append(problems, fmt.Errorf("%s: the %s scheme cannot receive OAuth codes; use the application's own scheme", name, parsed.Scheme))
+		case parsed.Opaque != "":
+			problems = append(problems, fmt.Errorf("%s: %q must be written %s://… or %s:/…", name, value, parsed.Scheme, parsed.Scheme))
+		default:
+			parsedURLs = append(parsedURLs, parsed)
 		}
-		parsedURLs = append(parsedURLs, parsed)
 	}
 	return parsedURLs, problems
 }
