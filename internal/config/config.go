@@ -56,12 +56,10 @@ type Config struct {
 	UnconfirmedUserRetention time.Duration
 }
 
-// DefaultUnconfirmedUserRetention is the default of UNCONFIRMED_USER_RETENTION, and
-// minimumUnconfirmedUserRetention its lowest value: the lifetime of the longest-lived email link.
-const (
-	DefaultUnconfirmedUserRetention = 7 * 24 * time.Hour
-	minimumUnconfirmedUserRetention = 24 * time.Hour
-)
+// minimumUnconfirmedUserRetention is the lowest value of UNCONFIRMED_USER_RETENTION other than
+// 0: the lifetime of the longest-lived email link. By default such accounts are kept: deleting
+// accounts is the operator's choice.
+const minimumUnconfirmedUserRetention = 24 * time.Hour
 
 // EmailConfig holds the settings of the features that send email.
 type EmailConfig struct {
@@ -168,7 +166,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		problems = append(problems, fmt.Errorf("PASSWORD_MIN_LENGTH must be a number from %d to %d", account.LowestPasswordMinLength, account.HighestPasswordMinLength))
 	}
 
-	unconfirmedUserRetention, err := retention(lookup, "UNCONFIRMED_USER_RETENTION", DefaultUnconfirmedUserRetention, minimumUnconfirmedUserRetention)
+	unconfirmedUserRetention, err := retention(lookup, "UNCONFIRMED_USER_RETENTION", 0, minimumUnconfirmedUserRetention)
 	if err != nil {
 		problems = append(problems, err)
 	}
