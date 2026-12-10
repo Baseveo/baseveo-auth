@@ -6,6 +6,8 @@ import (
 	"fmt"
 	netmail "net/mail"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,10 +59,19 @@ type OAuthConfig struct {
 	PublicURL *url.URL
 	// Providers maps provider names (google, github) to Baseveo's client credentials there.
 	Providers map[string]oauth.Credentials
+	// OIDCProviders are the generic OpenID Connect providers, in the order of OAUTH_OIDC_PROVIDERS.
+	OIDCProviders []oauth.OIDCSettings
 }
 
 // oauthProviders are the providers that can be configured, by name.
 var oauthProviders = []string{"google", "github"}
+
+// reservedProviderNames cannot name an OpenID Connect provider: they are the built-in providers
+// and the other sign-in methods that app_metadata.provider can hold.
+var reservedProviderNames = append([]string{"email", "anonymous"}, oauthProviders...)
+
+// oidcProviderName keeps names usable in environment variable names and URLs.
+var oidcProviderName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every
 // problem at once, so a misconfigured deployment is fixed in one pass.
@@ -165,7 +176,9 @@ func loadOAuth(lookup func(string) (string, bool)) (*OAuthConfig, []error) {
 			problems = append(problems, fmt.Errorf("%sCLIENT_ID and %sCLIENT_SECRET must be set together", prefix, prefix))
 		}
 	}
-	if len(providers) == 0 {
+	oidcProviders, oidcProblems := loadOIDCProviders(lookup)
+	problems = append(problems, oidcProblems...)
+	if len(providers) == 0 && len(oidcProviders) == 0 {
 		return nil, problems
 	}
 
@@ -179,7 +192,56 @@ func loadOAuth(lookup func(string) (string, bool)) (*OAuthConfig, []error) {
 	if len(problems) > 0 {
 		return nil, problems
 	}
-	return &OAuthConfig{PublicURL: publicURL, Providers: providers}, nil
+	return &OAuthConfig{PublicURL: publicURL, Providers: providers, OIDCProviders: oidcProviders}, nil
+}
+
+// loadOIDCProviders reads the providers named in OAUTH_OIDC_PROVIDERS, each configured by
+// OAUTH_<NAME>_ISSUER, _CLIENT_ID, _CLIENT_SECRET and the optional _SCOPES.
+func loadOIDCProviders(lookup func(string) (string, bool)) ([]oauth.OIDCSettings, []error) {
+	var (
+		providers []oauth.OIDCSettings
+		problems  []error
+		names     []string
+	)
+	for name := range strings.SplitSeq(valueOr(lookup, "OAUTH_OIDC_PROVIDERS", ""), ",") {
+		name = strings.TrimSpace(name)
+		switch {
+		case name == "":
+			continue
+		case !oidcProviderName.MatchString(name):
+			problems = append(problems, fmt.Errorf("OAUTH_OIDC_PROVIDERS: %q must be 1 to 32 lowercase letters, digits or underscores, starting with a letter", name))
+			continue
+		case slices.Contains(reservedProviderNames, name):
+			problems = append(problems, fmt.Errorf("OAUTH_OIDC_PROVIDERS: %q is reserved; choose another name", name))
+			continue
+		case slices.Contains(names, name):
+			problems = append(problems, fmt.Errorf("OAUTH_OIDC_PROVIDERS: %q is listed twice", name))
+			continue
+		}
+		names = append(names, name)
+
+		prefix := "OAUTH_" + strings.ToUpper(name) + "_"
+		settings := oauth.OIDCSettings{
+			Name:   name,
+			Issuer: valueOr(lookup, prefix+"ISSUER", ""),
+			Credentials: oauth.Credentials{
+				ClientID:     valueOr(lookup, prefix+"CLIENT_ID", ""),
+				ClientSecret: valueOr(lookup, prefix+"CLIENT_SECRET", ""),
+			},
+			Scopes: strings.FieldsFunc(valueOr(lookup, prefix+"SCOPES", ""), func(r rune) bool { return r == ',' || r == ' ' }),
+		}
+		providerProblems := len(problems)
+		if issuer, err := url.Parse(settings.Issuer); err != nil || !oauth.SecureURL(settings.Issuer) || issuer.RawQuery != "" {
+			problems = append(problems, fmt.Errorf("%sISSUER must be the provider's https issuer URL, without query (http is accepted on localhost only)", prefix))
+		}
+		if settings.Credentials.ClientID == "" || settings.Credentials.ClientSecret == "" {
+			problems = append(problems, fmt.Errorf("%sCLIENT_ID and %sCLIENT_SECRET are required for provider %q", prefix, prefix, name))
+		}
+		if len(problems) == providerProblems {
+			providers = append(providers, settings)
+		}
+	}
+	return providers, problems
 }
 
 // absoluteURL reads an optional absolute http or https URL; unset gives nil.

@@ -19,6 +19,7 @@ Baseveo's Go authentication service: sign-up, password sign-in, sessions, JWT. A
 - `internal/suggest`: closest accepted value to a mistyped value, for error suggestions (copy of baseveo-rest's; to be extracted into baseveo-go when a third service needs it)
 - `internal/password`: Argon2id hashing in PHC format
 - `internal/accesstoken`: issuing and verifying access tokens with a hybrid ML-DSA-65 + Ed25519 signature (baseveo-go's `accesstoken` package), JWKS and the `generate-signing-key` subcommand
+- `internal/oauth`: OAuth providers: Google and GitHub, and generic OpenID Connect providers configured by their issuer (`oidc.go`: discovery, ID token checks; `jwk.go`: provider keys)
 - `internal/postgres`: `account.Store` implementation, SQL migrations embedded in `migrations/`, applied at startup
 - `internal/config`: environment variables
 

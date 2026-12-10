@@ -194,8 +194,10 @@ type OAuthFlow struct {
 	CodeChallenge string
 	// ProviderCodeVerifier is our own PKCE verifier towards the provider.
 	ProviderCodeVerifier string
-	CreatedAt            time.Time
-	ExpiresAt            time.Time
+	// Nonce is what the provider's OpenID Connect ID token must carry for this sign-in.
+	Nonce     string
+	CreatedAt time.Time
+	ExpiresAt time.Time
 }
 
 // NewIdentity links a provider account to a user.

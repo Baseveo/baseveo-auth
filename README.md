@@ -1,6 +1,6 @@
 # baseveo-auth
 
-Baseveo authentication: sign-up and sign-in with email and password, passwordless sign-in through a link or code received by email, sign-in with Google or GitHub (OAuth), anonymous sign-in, TOTP second factor, address confirmation and password reset by email, sessions, JWT issuance and refresh, user administration.
+Baseveo authentication: sign-up and sign-in with email and password, passwordless sign-in through a link or code received by email, sign-in with Google, GitHub or any OpenID Connect provider (OAuth), anonymous sign-in, TOTP second factor, address confirmation and password reset by email, sessions, JWT issuance and refresh, user administration.
 
 Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-service platform.
 
@@ -106,7 +106,7 @@ The gateway's rate limit slows mass creation. No anonymous account is purged aut
 
 ## Metadata in policies
 
-`user_metadata`, which the user writes, and `app_metadata`, which only `service_role` writes, are also claims of the access token. A change only shows up there when the session is refreshed. `app_metadata` contains `provider` (first sign-in method: `email`, `google`, `github`) and `providers` (all those used), maintained by the service. RLS policies read both through `baseveo.user_metadata()` and `baseveo.app_metadata()`. Only `app_metadata` is suitable for access decisions. They also read all claims through `baseveo.jwt()`, the session's level through `baseveo.aal()` and anonymity through `baseveo.is_anonymous()`: `USING (baseveo.aal() = 'aal2')` requires a second factor.
+`user_metadata`, which the user writes, and `app_metadata`, which only `service_role` writes, are also claims of the access token. A change only shows up there when the session is refreshed. `app_metadata` contains `provider` (first sign-in method: `email`, `google`, `github`, the name of an OpenID Connect provider) and `providers` (all those used), maintained by the service. RLS policies read both through `baseveo.user_metadata()` and `baseveo.app_metadata()`. Only `app_metadata` is suitable for access decisions. They also read all claims through `baseveo.jwt()`, the session's level through `baseveo.aal()` and anonymity through `baseveo.is_anonymous()`: `USING (baseveo.aal() = 'aal2')` requires a second factor.
 
 ## Errors
 
@@ -149,13 +149,23 @@ Emails are sent in the background, after the response: a sending failure shows u
 
 ## OAuth
 
-Sign-in with Google or GitHub, using "authorization code" with PKCE and only that: no token goes through a URL.
+Sign-in with Google, GitHub or any OpenID Connect provider, using "authorization code" with PKCE and only that: no token goes through a URL.
 
 1. The application draws a random `code_verifier` (43 to 128 characters), computes `code_challenge`, the SHA-256 of the verifier in base64url without `=`, and sends the browser to `GET /auth/v1/authorize?provider=github&redirect_to=…&code_challenge=…&code_challenge_method=S256`.
 2. After signing in at the provider, the browser comes back to `redirect_to?code=…`.
 3. The application exchanges this code and its `code_verifier` for a session through `POST /auth/v1/token?grant_type=pkce`.
 
 `redirect_to` must have the origin of `SITE_URL` or of one of the `ADDITIONAL_REDIRECT_URLS`; if absent, it defaults to `SITE_URL`. The flow state lasts 10 minutes, the code 5 minutes; each can only be used once, and a wrong `code_verifier` burns the code.
+
+### OpenID Connect providers
+
+Any OpenID Connect provider (Keycloak, Authentik, Okta, Auth0, Zitadel, Dex, an enterprise identity provider…) is configured by its issuer: list the names chosen for them in `OAUTH_OIDC_PROVIDERS`, then give each one `OAUTH_<NAME>_ISSUER`, `OAUTH_<NAME>_CLIENT_ID` and `OAUTH_<NAME>_CLIENT_SECRET`. For example, with `OAUTH_OIDC_PROVIDERS=acme`, `OAUTH_ACME_ISSUER=https://idp.example.com/realms/acme` and the client registered at the provider with `PUBLIC_URL/auth/v1/callback` as redirect URI, the application sends the browser to `/auth/v1/authorize?provider=acme&…`.
+
+- The service reads `ISSUER/.well-known/openid-configuration` at the first sign-in, not at startup, so it starts while the provider is down. The document must name the same issuer, and its endpoints must be https. It is read again every hour; if the provider does not answer, the previous document stays in use.
+- The account comes from the ID token, whose signature is checked against the provider's keys (`jwks_uri`): RSA (RS*, PS*, 2048 bits at least), ECDSA (ES256, ES384, ES512) or Ed25519; never `none` or HMAC. The service also checks the issuer, the audience (the client ID), the authorized party, the expiry, the issue time (one minute of leeway) and the nonce of this sign-in. A key ID it does not know makes it read the keys again, at most once a minute, so key rotations need no restart.
+- `sub` identifies the account at the provider. The address and `email_verified` come from the ID token, or from the userinfo endpoint when the ID token has no address. As for the other providers, only an address marked as verified can reach an existing account.
+- The client authenticates with `client_secret_basic`, or with `client_secret_post` when the provider supports only that.
+- A provider's identities are stored under its name: renaming it in `OAUTH_OIDC_PROVIDERS` unlinks the accounts that signed in with it.
 
 On first sign-in, an existing account with the same address receives the provider's identity, provided the provider has verified the address; otherwise the browser comes back with `error=email_not_verified`. An unknown address gives an account without a password, already confirmed. An unconfirmed account loses its password and its sessions, as with a magic link. Other errors come back as `error=access_denied` (refused at the provider) or `error=server_error` (details in the service's logs).
 
@@ -176,9 +186,13 @@ On first sign-in, an existing account with the same address receives the provide
 | `SMTP_SENDER` | required with `SMTP_HOST` | Sender, for example `Baseveo <no-reply@example.com>` |
 | `SITE_URL` | required with `SMTP_HOST` or an OAuth provider | Application page opened by links, and default return after OAuth, in http or https |
 | `ADDITIONAL_REDIRECT_URLS` | empty | Other origins OAuth can return to, comma-separated (for example `http://localhost:3000`) |
-| `PUBLIC_URL` | required with an OAuth provider | Public address of the gateway; register it with each provider as `PUBLIC_URL/auth/v1/callback` |
+| `PUBLIC_URL` | required with an OAuth provider | Public address of the gateway; register `PUBLIC_URL/auth/v1/callback` with each provider |
 | `OAUTH_GOOGLE_CLIENT_ID`, `OAUTH_GOOGLE_CLIENT_SECRET` | empty | Enables Google sign-in |
 | `OAUTH_GITHUB_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_SECRET` | empty | Enables GitHub sign-in |
+| `OAUTH_OIDC_PROVIDERS` | empty | Names of the OpenID Connect providers, comma-separated: lowercase letters, digits and `_`, 32 characters at most, other than `google`, `github`, `email` and `anonymous` |
+| `OAUTH_<NAME>_ISSUER` | required for each OpenID Connect provider | Issuer URL, in https (http only on `localhost`, for development) |
+| `OAUTH_<NAME>_CLIENT_ID`, `OAUTH_<NAME>_CLIENT_SECRET` | required for each OpenID Connect provider | Baseveo's client at the provider |
+| `OAUTH_<NAME>_SCOPES` | `email` | Scopes requested besides `openid`, separated by commas or spaces |
 | `EMAIL_CONFIRMATION_REQUIRED` | `false` | `true` refuses sign-in until the address is confirmed; requires `SMTP_HOST` |
 | `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
 | `ANONYMOUS_SIGN_IN_ENABLED` | `false` | `true` opens `POST /anonymous` |
@@ -218,7 +232,7 @@ docker stop baseveo-auth-test-db
 
 - Second factor: WebAuthn and passkeys, recovery codes, SMS; rotation of `MFA_ENCRYPTION_KEY`.
 - Anonymous sign-in: conversion through the 6-digit code (only the link works, since there is no current address to give), linking an OAuth identity, CAPTCHA.
-- OAuth: generic OpenID Connect provider, return to a mobile application scheme (`myapp://`), list of identities in `GET /user`.
+- OAuth: providers that need their own code (Apple, Microsoft multi-tenant, GitLab, Discord…), `private_key_jwt` client authentication, return to a mobile application scheme (`myapp://`), list of identities in `GET /user`.
 - `redirect_to` in links sent by email, customizable email templates, cleanup of expired tokens and never-confirmed accounts.
 
 ## License

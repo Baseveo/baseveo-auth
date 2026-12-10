@@ -81,6 +81,34 @@ func TestFinishOAuthSendsTheProviderOurOwnVerifierAndCallback(t *testing.T) {
 	assert.Equal(t, []string{testCallbackURL}, provider.redirectURIs)
 }
 
+func TestFinishOAuthSendsTheProviderTheNonceOfItsOwnSignIn(t *testing.T) {
+	fixture, provider := newFixtureWithOAuth(t)
+	firstURL, err := fixture.service.StartOAuth(t.Context(), account.OAuthStart{Provider: "github", CodeChallenge: testCodeChallenge, CodeChallengeMethod: "S256"})
+	require.NoError(t, err)
+	secondURL, err := fixture.service.StartOAuth(t.Context(), account.OAuthStart{Provider: "github", CodeChallenge: testCodeChallenge, CodeChallengeMethod: "S256"})
+	require.NoError(t, err)
+	first, err := url.Parse(firstURL)
+	require.NoError(t, err)
+	second, err := url.Parse(secondURL)
+	require.NoError(t, err)
+
+	_, err = fixture.service.FinishOAuth(t.Context(), second.Query().Get("state"), "provider-code", "")
+
+	require.NoError(t, err)
+	assert.NotEmpty(t, first.Query().Get("nonce"))
+	assert.NotEqual(t, first.Query().Get("nonce"), second.Query().Get("nonce"))
+	assert.Equal(t, []string{second.Query().Get("nonce")}, provider.nonces)
+}
+
+func TestStartOAuthFailsWhenTheProviderCannotBuildItsURL(t *testing.T) {
+	fixture, provider := newFixtureWithOAuth(t)
+	provider.authorizationErr = errors.New("discovery document unreachable")
+
+	_, err := fixture.service.StartOAuth(t.Context(), account.OAuthStart{Provider: "github", CodeChallenge: testCodeChallenge, CodeChallengeMethod: "S256"})
+
+	require.ErrorContains(t, err, "discovery document unreachable")
+}
+
 func TestOAuthSignInCreatesAConfirmedPasswordlessUser(t *testing.T) {
 	fixture, _ := newFixtureWithOAuth(t)
 	authCode := finishOAuth(t, fixture)

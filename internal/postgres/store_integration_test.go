@@ -505,7 +505,7 @@ func TestAnOAuthFlowCanBeTakenOnceBeforeItExpires(t *testing.T) {
 	store := newStore(t)
 	flow := account.OAuthFlow{
 		StateHash: codeHash("state"), Provider: "github", RedirectTo: "https://app.example.com/",
-		CodeChallenge: "challenge", ProviderCodeVerifier: "verifier", CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute),
+		CodeChallenge: "challenge", ProviderCodeVerifier: "verifier", Nonce: "nonce", CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute),
 	}
 	require.NoError(t, store.SaveOAuthFlow(t.Context(), flow))
 
@@ -517,6 +517,7 @@ func TestAnOAuthFlowCanBeTakenOnceBeforeItExpires(t *testing.T) {
 	assert.Equal(t, "https://app.example.com/", taken.RedirectTo)
 	assert.Equal(t, "challenge", taken.CodeChallenge)
 	assert.Equal(t, "verifier", taken.ProviderCodeVerifier)
+	assert.Equal(t, "nonce", taken.Nonce)
 	require.ErrorIs(t, secondErr, account.ErrInvalidOAuthState)
 }
 

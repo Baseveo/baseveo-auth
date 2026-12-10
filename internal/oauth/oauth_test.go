@@ -18,6 +18,8 @@ const callbackURL = "https://api.example.com/auth/v1/callback"
 
 var testCredentials = oauth.Credentials{ClientID: "client-id", ClientSecret: "client-secret"}
 
+var testExchange = oauth.CodeExchange{Code: "provider-code", CodeVerifier: "our-verifier", RedirectURI: callbackURL}
+
 var testEndpoints = oauth.Endpoints{ //nolint:gosec // G101: the Token field holds a test endpoint URL, not a credential
 	Authorization: "https://provider.example.com/authorize",
 	Token:         "https://provider.example.com/token",
@@ -63,6 +65,26 @@ func (provider *fakeProvider) RoundTrip(request *http.Request) (*http.Response, 
 	}, nil
 }
 
+// set changes the answer of one endpoint, as when the provider rotates its keys.
+func (provider *fakeProvider) set(path string, response fakeResponse) {
+	provider.mutex.Lock()
+	defer provider.mutex.Unlock()
+	provider.responses[path] = response
+}
+
+// requestsTo counts the requests made to one endpoint.
+func (provider *fakeProvider) requestsTo(path string) int {
+	provider.mutex.Lock()
+	defer provider.mutex.Unlock()
+	count := 0
+	for _, request := range provider.requests {
+		if request.URL.Path == path {
+			count++
+		}
+	}
+	return count
+}
+
 func newClient(responses map[string]fakeResponse) (*http.Client, *fakeProvider) {
 	provider := &fakeProvider{responses: responses}
 	return &http.Client{Transport: provider}, provider
@@ -72,8 +94,11 @@ func TestAuthorizationURLCarriesTheStateAndThePKCEChallenge(t *testing.T) {
 	client, _ := newClient(nil)
 	provider := oauth.NewGitHub(testCredentials, testEndpoints, client)
 
-	authorizationURL := provider.AuthorizationURL("the-state", "the-challenge", callbackURL)
+	authorizationURL, err := provider.AuthorizationURL(t.Context(), oauth.AuthorizationRequest{
+		State: "the-state", CodeChallenge: "the-challenge", RedirectURI: callbackURL,
+	})
 
+	require.NoError(t, err)
 	parsed, err := url.Parse(authorizationURL)
 	require.NoError(t, err)
 	assert.Equal(t, "provider.example.com", parsed.Host)
@@ -95,7 +120,7 @@ func TestGoogleExchangeReadsTheProfileWithTheAccessToken(t *testing.T) {
 	})
 	provider := oauth.NewGoogle(testCredentials, testEndpoints, client)
 
-	profile, err := provider.Exchange(t.Context(), "provider-code", "our-verifier", callbackURL)
+	profile, err := provider.Exchange(t.Context(), testExchange)
 
 	require.NoError(t, err)
 	assert.Equal(t, oauth.Profile{ID: "1234", Email: "bob@example.com", EmailVerified: true}, profile)
@@ -118,7 +143,7 @@ func TestGitHubExchangeTakesThePrimaryAddress(t *testing.T) {
 	})
 	provider := oauth.NewGitHub(testCredentials, testEndpoints, client)
 
-	profile, err := provider.Exchange(t.Context(), "provider-code", "our-verifier", callbackURL)
+	profile, err := provider.Exchange(t.Context(), testExchange)
 
 	require.NoError(t, err)
 	assert.Equal(t, oauth.Profile{ID: "42", Email: "bob@example.com", EmailVerified: false}, profile)
@@ -139,7 +164,7 @@ func TestExchangeFailsWhenTheProviderGivesNoAccessToken(t *testing.T) {
 			client, _ := newClient(map[string]fakeResponse{"/token": test.token})
 			provider := oauth.NewGitHub(testCredentials, testEndpoints, client)
 
-			_, err := provider.Exchange(t.Context(), "provider-code", "our-verifier", callbackURL)
+			_, err := provider.Exchange(t.Context(), testExchange)
 
 			require.Error(t, err)
 		})
@@ -153,7 +178,7 @@ func TestExchangeFailsWithoutAnAccountID(t *testing.T) {
 	})
 	provider := oauth.NewGoogle(testCredentials, testEndpoints, client)
 
-	_, err := provider.Exchange(t.Context(), "provider-code", "our-verifier", callbackURL)
+	_, err := provider.Exchange(t.Context(), testExchange)
 
 	require.ErrorContains(t, err, "no account ID")
 }

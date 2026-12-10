@@ -101,6 +101,16 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "OAuth without site URL", values: withOAuth(map[string]string{"SITE_URL": ""}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
 		{name: "relative additional redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "https://app.example.com, /mobile"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS must hold absolute http or https URLs"},
 		{name: "custom scheme redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "myapp://callback"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS must hold absolute http or https URLs"},
+		{name: "OIDC provider without issuer", values: withOIDC(map[string]string{"OAUTH_ACME_ISSUER": ""}), expectedProblem: "OAUTH_ACME_ISSUER must be the provider's https issuer URL"},
+		{name: "OIDC issuer over http", values: withOIDC(map[string]string{"OAUTH_ACME_ISSUER": "http://idp.example.com"}), expectedProblem: "OAUTH_ACME_ISSUER must be the provider's https issuer URL"},
+		{name: "OIDC issuer with query", values: withOIDC(map[string]string{"OAUTH_ACME_ISSUER": "https://idp.example.com/?tenant=1"}), expectedProblem: "OAUTH_ACME_ISSUER must be the provider's https issuer URL"},
+		{name: "OIDC provider without secret", values: withOIDC(map[string]string{"OAUTH_ACME_CLIENT_SECRET": ""}), expectedProblem: "OAUTH_ACME_CLIENT_ID and OAUTH_ACME_CLIENT_SECRET are required for provider \"acme\""},
+		{name: "OIDC provider named like a built-in one", values: withOIDC(map[string]string{"OAUTH_OIDC_PROVIDERS": "github"}), expectedProblem: "OAUTH_OIDC_PROVIDERS: \"github\" is reserved"},
+		{name: "OIDC provider named like a sign-in method", values: withOIDC(map[string]string{"OAUTH_OIDC_PROVIDERS": "email"}), expectedProblem: "OAUTH_OIDC_PROVIDERS: \"email\" is reserved"},
+		{name: "OIDC provider name with a dash", values: withOIDC(map[string]string{"OAUTH_OIDC_PROVIDERS": "my-idp"}), expectedProblem: "OAUTH_OIDC_PROVIDERS: \"my-idp\" must be 1 to 32 lowercase letters"},
+		{name: "OIDC provider name in capitals", values: withOIDC(map[string]string{"OAUTH_OIDC_PROVIDERS": "ACME"}), expectedProblem: "OAUTH_OIDC_PROVIDERS: \"ACME\" must be 1 to 32 lowercase letters"},
+		{name: "OIDC provider listed twice", values: withOIDC(map[string]string{"OAUTH_OIDC_PROVIDERS": "acme, acme"}), expectedProblem: "OAUTH_OIDC_PROVIDERS: \"acme\" is listed twice"},
+		{name: "OIDC provider without public URL", values: withOIDC(map[string]string{"PUBLIC_URL": ""}), expectedProblem: "PUBLIC_URL must be the gateway's public http or https URL"},
 		{name: "short MFA key", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "MFA_ENCRYPTION_KEY": "c2hvcnQ="}, expectedProblem: "MFA_ENCRYPTION_KEY: encryption key must be 32 bytes encoded in base64 (generate one with: auth generate-mfa-key)"},
 		{name: "unparsable anonymous sign-in flag", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "ANONYMOUS_SIGN_IN_ENABLED": "maybe"}, expectedProblem: "ANONYMOUS_SIGN_IN_ENABLED must be true or false"},
 	}
@@ -192,6 +202,52 @@ func TestLoadReadsTheOAuthSettings(t *testing.T) {
 	assert.Equal(t, map[string]oauth.Credentials{"github": {ClientID: "client-id", ClientSecret: "client-secret"}}, settings.OAuth.Providers)
 	require.Len(t, settings.AdditionalRedirectURLs, 1)
 	assert.Equal(t, "http://localhost:3000", settings.AdditionalRedirectURLs[0].String())
+}
+
+// withOIDC returns a valid configuration with one generic OpenID Connect provider, acme, changed
+// by overrides.
+func withOIDC(overrides map[string]string) map[string]string {
+	values := map[string]string{ //nolint:gosec // G101: test credentials, not real ones
+		"DATABASE_URL":             "postgres://localhost/baseveo",
+		"JWT_SIGNING_KEY":          validSigningKey,
+		"GATEWAY_SECRET":           validGatewaySecret,
+		"SITE_URL":                 "https://app.example.com",
+		"PUBLIC_URL":               "https://api.example.com",
+		"OAUTH_OIDC_PROVIDERS":     "acme",
+		"OAUTH_ACME_ISSUER":        "https://idp.example.com/realms/acme",
+		"OAUTH_ACME_CLIENT_ID":     "acme-client-id",
+		"OAUTH_ACME_CLIENT_SECRET": "acme-client-secret",
+	}
+	maps.Copy(values, overrides)
+	return values
+}
+
+func TestLoadReadsTheOIDCProviders(t *testing.T) {
+	lookup := environment(withOIDC(map[string]string{ //nolint:gosec // G101: test credentials, not real ones
+		"OAUTH_OIDC_PROVIDERS":               " acme, local_keycloak ",
+		"OAUTH_ACME_SCOPES":                  "email, profile groups",
+		"OAUTH_LOCAL_KEYCLOAK_ISSUER":        "http://localhost:8080/realms/dev",
+		"OAUTH_LOCAL_KEYCLOAK_CLIENT_ID":     "dev-client-id",
+		"OAUTH_LOCAL_KEYCLOAK_CLIENT_SECRET": "dev-client-secret",
+	}))
+
+	settings, err := config.Load(lookup)
+
+	require.NoError(t, err)
+	require.NotNil(t, settings.OAuth)
+	assert.Empty(t, settings.OAuth.Providers)
+	assert.Equal(t, []oauth.OIDCSettings{
+		{
+			Name: "acme", Issuer: "https://idp.example.com/realms/acme",
+			Credentials: oauth.Credentials{ClientID: "acme-client-id", ClientSecret: "acme-client-secret"}, //nolint:gosec // G101: test credentials, not real ones
+			Scopes:      []string{"email", "profile", "groups"},
+		},
+		{
+			Name: "local_keycloak", Issuer: "http://localhost:8080/realms/dev",
+			Credentials: oauth.Credentials{ClientID: "dev-client-id", ClientSecret: "dev-client-secret"}, //nolint:gosec // G101: test credentials, not real ones
+			Scopes:      []string{},
+		},
+	}, settings.OAuth.OIDCProviders)
 }
 
 func TestLoadReadsThePublicKeysStillAccepted(t *testing.T) {

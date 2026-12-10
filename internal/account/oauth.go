@@ -28,8 +28,8 @@ var pkceChallenge = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
 // OAuthProvider signs users in with one provider.
 type OAuthProvider interface {
-	AuthorizationURL(state, codeChallenge, redirectURI string) string
-	Exchange(ctx context.Context, code, codeVerifier, redirectURI string) (oauth.Profile, error)
+	AuthorizationURL(ctx context.Context, authorization oauth.AuthorizationRequest) (string, error)
+	Exchange(ctx context.Context, exchange oauth.CodeExchange) (oauth.Profile, error)
 }
 
 // OAuthStart is what an application sends to start an OAuth sign-in.
@@ -89,6 +89,10 @@ func (service *Service) StartOAuth(ctx context.Context, start OAuthStart) (strin
 	if err != nil {
 		return "", fmt.Errorf("generate provider code verifier: %w", err)
 	}
+	nonce, err := service.randomToken()
+	if err != nil {
+		return "", fmt.Errorf("generate OpenID Connect nonce: %w", err)
+	}
 
 	now := service.dependencies.Now()
 	err = service.dependencies.Store.SaveOAuthFlow(ctx, OAuthFlow{
@@ -97,13 +101,20 @@ func (service *Service) StartOAuth(ctx context.Context, start OAuthStart) (strin
 		RedirectTo:           redirectTo,
 		CodeChallenge:        start.CodeChallenge,
 		ProviderCodeVerifier: providerVerifier,
+		Nonce:                nonce,
 		CreatedAt:            now,
 		ExpiresAt:            now.Add(oauthFlowLifetime),
 	})
 	if err != nil {
 		return "", fmt.Errorf("save OAuth flow: %w", err)
 	}
-	return provider.AuthorizationURL(state, s256(providerVerifier), service.callbackURL()), nil
+	providerURL, err := provider.AuthorizationURL(ctx, oauth.AuthorizationRequest{
+		State: state, CodeChallenge: s256(providerVerifier), Nonce: nonce, RedirectURI: service.callbackURL(),
+	})
+	if err != nil {
+		return "", fmt.Errorf("build %s authorization URL: %w", start.Provider, err)
+	}
+	return providerURL, nil
 }
 
 // FinishOAuth handles the provider's redirect and returns the application URL that carries the
@@ -129,7 +140,9 @@ func (service *Service) FinishOAuth(ctx context.Context, state, code, providerEr
 	if !found {
 		return "", fail(OAuthServerError, fmt.Errorf("provider %q is no longer configured", flow.Provider))
 	}
-	profile, err := provider.Exchange(ctx, code, flow.ProviderCodeVerifier, service.callbackURL())
+	profile, err := provider.Exchange(ctx, oauth.CodeExchange{
+		Code: code, CodeVerifier: flow.ProviderCodeVerifier, Nonce: flow.Nonce, RedirectURI: service.callbackURL(),
+	})
 	if err != nil {
 		return "", fail(OAuthServerError, err)
 	}
