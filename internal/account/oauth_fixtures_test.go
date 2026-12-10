@@ -38,6 +38,7 @@ type fakeOAuthProvider struct {
 	authorizationErr error
 	codeVerifiers    []string
 	nonces           []string
+	users            []string
 	redirectURIs     []string
 }
 
@@ -57,6 +58,7 @@ func (provider *fakeOAuthProvider) Exchange(_ context.Context, exchange oauth.Co
 	defer provider.mutex.Unlock()
 	provider.codeVerifiers = append(provider.codeVerifiers, exchange.CodeVerifier)
 	provider.nonces = append(provider.nonces, exchange.Nonce)
+	provider.users = append(provider.users, exchange.User)
 	provider.redirectURIs = append(provider.redirectURIs, exchange.RedirectURI)
 	return provider.profile, provider.err
 }
@@ -92,7 +94,7 @@ func startOAuth(t *testing.T, fixture fixture) string {
 // finishOAuth runs a whole GitHub sign-in and returns the authorization code given to the application.
 func finishOAuth(t *testing.T, fixture fixture) string {
 	t.Helper()
-	applicationURL, err := fixture.service.FinishOAuth(t.Context(), startOAuth(t, fixture), "provider-code", "")
+	applicationURL, err := fixture.service.FinishOAuth(t.Context(), account.OAuthCallback{State: startOAuth(t, fixture), Code: "provider-code"})
 	require.NoError(t, err)
 	parsed, err := url.Parse(applicationURL)
 	require.NoError(t, err)

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -117,12 +118,23 @@ func (service *Service) StartOAuth(ctx context.Context, start OAuthStart) (strin
 	return providerURL, nil
 }
 
+// OAuthCallback is what the provider sends back with the browser, in the query or, for Apple, in
+// a form POST.
+type OAuthCallback struct {
+	State string
+	Code  string
+	// Error is set when the user refused or the provider failed.
+	Error string
+	// User is Apple's user parameter, with the name, at the first sign-in.
+	User string
+}
+
 // FinishOAuth handles the provider's redirect and returns the application URL that carries the
 // authorization code. A state that is unknown, used or expired gives ErrInvalidOAuthState; any
 // later failure gives an *OAuthError, so that the browser can still go back to the application.
-func (service *Service) FinishOAuth(ctx context.Context, state, code, providerError string) (string, error) {
+func (service *Service) FinishOAuth(ctx context.Context, callback OAuthCallback) (string, error) {
 	now := service.dependencies.Now()
-	flow, err := service.dependencies.Store.TakeOAuthFlow(ctx, hashToken(state), now)
+	flow, err := service.dependencies.Store.TakeOAuthFlow(ctx, hashToken(callback.State), now)
 	if errors.Is(err, ErrInvalidOAuthState) {
 		return "", ErrInvalidOAuthState
 	}
@@ -133,15 +145,15 @@ func (service *Service) FinishOAuth(ctx context.Context, state, code, providerEr
 		return &OAuthError{RedirectURL: withQuery(flow.RedirectTo, "error", errorCode), Code: errorCode, Err: cause}
 	}
 
-	if providerError != "" {
-		return "", fail(OAuthAccessDenied, fmt.Errorf("provider refused: %s", providerError))
+	if callback.Error != "" {
+		return "", fail(OAuthAccessDenied, fmt.Errorf("provider refused: %s", callback.Error))
 	}
 	provider, found := service.dependencies.OAuthProviders[flow.Provider]
 	if !found {
 		return "", fail(OAuthServerError, fmt.Errorf("provider %q is no longer configured", flow.Provider))
 	}
 	profile, err := provider.Exchange(ctx, oauth.CodeExchange{
-		Code: code, CodeVerifier: flow.ProviderCodeVerifier, Nonce: flow.Nonce, RedirectURI: service.callbackURL(),
+		Code: callback.Code, CodeVerifier: flow.ProviderCodeVerifier, Nonce: flow.Nonce, RedirectURI: service.callbackURL(), User: callback.User,
 	})
 	if err != nil {
 		return "", fail(OAuthServerError, err)
@@ -216,7 +228,9 @@ func (service *Service) userForIdentity(ctx context.Context, providerName string
 	var user User
 	switch {
 	case errors.Is(err, ErrUserNotFound):
-		user, err = service.createPasswordlessUser(ctx, NewUser{Email: normalizedEmail, EmailConfirmedAt: now, Provider: providerName})
+		user, err = service.createPasswordlessUser(ctx, NewUser{
+			Email: normalizedEmail, EmailConfirmedAt: now, Provider: providerName, UserMetadata: profileMetadata(profile),
+		})
 		if err != nil {
 			return User{}, err
 		}
@@ -241,6 +255,19 @@ func (service *Service) userForIdentity(ctx context.Context, providerName string
 		return User{}, fmt.Errorf("sign in linked identity: %w", err)
 	}
 	return service.findUser(ctx, linkedUserID)
+}
+
+// profileMetadata is the user_metadata of an account created by a provider sign-in: the name, as
+// full_name, when the provider gives one. Existing accounts keep their metadata.
+func profileMetadata(profile oauth.Profile) Metadata {
+	if profile.Name == "" {
+		return nil
+	}
+	name, err := json.Marshal(profile.Name)
+	if err != nil {
+		return nil
+	}
+	return Metadata{"full_name": name}
 }
 
 func (service *Service) findUser(ctx context.Context, userID string) (User, error) {

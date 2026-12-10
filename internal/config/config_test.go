@@ -1,6 +1,11 @@
 package config_test
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	cryptorand "crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"maps"
 	"math/rand/v2"
 	"testing"
@@ -111,6 +116,12 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "OIDC provider name in capitals", values: withOIDC(map[string]string{"OAUTH_OIDC_PROVIDERS": "ACME"}), expectedProblem: "OAUTH_OIDC_PROVIDERS: \"ACME\" must be 1 to 32 lowercase letters"},
 		{name: "OIDC provider listed twice", values: withOIDC(map[string]string{"OAUTH_OIDC_PROVIDERS": "acme, acme"}), expectedProblem: "OAUTH_OIDC_PROVIDERS: \"acme\" is listed twice"},
 		{name: "OIDC provider without public URL", values: withOIDC(map[string]string{"PUBLIC_URL": ""}), expectedProblem: "PUBLIC_URL must be the gateway's public http or https URL"},
+		{name: "Microsoft tenant that is not one", values: withOAuth(map[string]string{"OAUTH_MICROSOFT_TENANT": "https://login.microsoftonline.com/common"}), expectedProblem: "OAUTH_MICROSOFT_TENANT must be common, organizations, consumers, a tenant ID or a tenant domain"},
+		{name: "Apple without team ID", values: withApple(map[string]string{"OAUTH_APPLE_TEAM_ID": ""}), expectedProblem: "OAUTH_APPLE_TEAM_ID must be the 10-character team ID"},
+		{name: "Apple without key ID", values: withApple(map[string]string{"OAUTH_APPLE_KEY_ID": "short"}), expectedProblem: "OAUTH_APPLE_KEY_ID must be the 10-character ID"},
+		{name: "Apple without client ID", values: withApple(map[string]string{"OAUTH_APPLE_CLIENT_ID": ""}), expectedProblem: "OAUTH_APPLE_CLIENT_ID must be the Services ID"},
+		{name: "Apple with an unreadable key", values: withApple(map[string]string{"OAUTH_APPLE_PRIVATE_KEY": "not-a-key"}), expectedProblem: "OAUTH_APPLE_PRIVATE_KEY: expected the PEM content"},
+		{name: "OIDC provider named like Apple", values: withOIDC(map[string]string{"OAUTH_OIDC_PROVIDERS": "apple"}), expectedProblem: "OAUTH_OIDC_PROVIDERS: \"apple\" is reserved"},
 		{name: "short MFA key", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "MFA_ENCRYPTION_KEY": "c2hvcnQ="}, expectedProblem: "MFA_ENCRYPTION_KEY: encryption key must be 32 bytes encoded in base64 (generate one with: auth generate-mfa-key)"},
 		{name: "unparsable anonymous sign-in flag", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "ANONYMOUS_SIGN_IN_ENABLED": "maybe"}, expectedProblem: "ANONYMOUS_SIGN_IN_ENABLED must be true or false"},
 	}
@@ -248,6 +259,76 @@ func TestLoadReadsTheOIDCProviders(t *testing.T) {
 			Scopes:      []string{},
 		},
 	}, settings.OAuth.OIDCProviders)
+}
+
+// appleTestKey is a P-256 key in the PEM format of Apple's .p8 files.
+var appleTestKey = func() string {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), cryptorand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	encoded, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		panic(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}))
+}()
+
+// withApple returns a valid configuration with Sign in with Apple only, changed by overrides.
+func withApple(overrides map[string]string) map[string]string {
+	values := map[string]string{
+		"DATABASE_URL":            "postgres://localhost/baseveo",
+		"JWT_SIGNING_KEY":         validSigningKey,
+		"GATEWAY_SECRET":          validGatewaySecret,
+		"SITE_URL":                "https://app.example.com",
+		"PUBLIC_URL":              "https://api.example.com",
+		"OAUTH_APPLE_CLIENT_ID":   "com.example.web",
+		"OAUTH_APPLE_TEAM_ID":     "TEAM123456",
+		"OAUTH_APPLE_KEY_ID":      "KEY1234567",
+		"OAUTH_APPLE_PRIVATE_KEY": appleTestKey,
+	}
+	maps.Copy(values, overrides)
+	return values
+}
+
+func TestLoadReadsTheAppleSettings(t *testing.T) {
+	settings, err := config.Load(environment(withApple(nil)))
+
+	require.NoError(t, err)
+	require.NotNil(t, settings.OAuth)
+	require.NotNil(t, settings.OAuth.Apple)
+	assert.Equal(t, "com.example.web", settings.OAuth.Apple.ClientID)
+	assert.Equal(t, "TEAM123456", settings.OAuth.Apple.TeamID)
+	assert.Equal(t, "KEY1234567", settings.OAuth.Apple.KeyID)
+	assert.NotNil(t, settings.OAuth.Apple.PrivateKey)
+	assert.Empty(t, settings.OAuth.Providers)
+}
+
+func TestLoadReadsTheMicrosoftSettings(t *testing.T) {
+	tests := []struct {
+		tenant   string
+		expected string
+	}{
+		{tenant: "", expected: "common"},
+		{tenant: "organizations", expected: "organizations"},
+		{tenant: "72F988BF-86F1-41AF-91AB-2D7CD011DB47", expected: "72f988bf-86f1-41af-91ab-2d7cd011db47"},
+		{tenant: "contoso.onmicrosoft.com", expected: "contoso.onmicrosoft.com"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.tenant, func(t *testing.T) {
+			settings, err := config.Load(environment(withOAuth(map[string]string{
+				"OAUTH_MICROSOFT_CLIENT_ID":     "microsoft-client-id",
+				"OAUTH_MICROSOFT_CLIENT_SECRET": "microsoft-client-secret",
+				"OAUTH_MICROSOFT_TENANT":        test.tenant,
+			})))
+
+			require.NoError(t, err)
+			require.NotNil(t, settings.OAuth)
+			assert.Equal(t, oauth.Credentials{ClientID: "microsoft-client-id", ClientSecret: "microsoft-client-secret"}, settings.OAuth.Providers["microsoft"])
+			assert.Equal(t, test.expected, settings.OAuth.MicrosoftTenant)
+		})
+	}
 }
 
 func TestLoadReadsThePublicKeysStillAccepted(t *testing.T) {

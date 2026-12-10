@@ -57,18 +57,27 @@ type EmailConfig struct {
 type OAuthConfig struct {
 	// PublicURL is the gateway's public address; providers send the browser back to it.
 	PublicURL *url.URL
-	// Providers maps provider names (google, github) to Baseveo's client credentials there.
+	// Providers maps provider names (google, github, microsoft) to Baseveo's client credentials
+	// there.
 	Providers map[string]oauth.Credentials
+	// MicrosoftTenant says who may sign in with Microsoft; see oauth.MicrosoftSettings.
+	MicrosoftTenant string
+	// Apple is nil when Sign in with Apple is off.
+	Apple *oauth.AppleSettings
 	// OIDCProviders are the generic OpenID Connect providers, in the order of OAUTH_OIDC_PROVIDERS.
 	OIDCProviders []oauth.OIDCSettings
 }
 
 // oauthProviders are the providers that can be configured, by name.
-var oauthProviders = []string{"google", "github"}
+var oauthProviders = []string{"google", "github", "microsoft"}
 
 // reservedProviderNames cannot name an OpenID Connect provider: they are the built-in providers
 // and the other sign-in methods that app_metadata.provider can hold.
-var reservedProviderNames = append([]string{"email", "anonymous"}, oauthProviders...)
+var reservedProviderNames = append([]string{"email", "anonymous", "apple"}, oauthProviders...)
+
+// microsoftTenant matches the tenants Microsoft sign-in accepts: common, organizations,
+// consumers, a tenant ID or a tenant domain.
+var microsoftTenant = regexp.MustCompile(`^(common|organizations|consumers|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|([a-z0-9-]+\.)+[a-z]{2,})$`)
 
 // oidcProviderName keeps names usable in environment variable names and URLs.
 var oidcProviderName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
@@ -178,7 +187,13 @@ func loadOAuth(lookup func(string) (string, bool)) (*OAuthConfig, []error) {
 	}
 	oidcProviders, oidcProblems := loadOIDCProviders(lookup)
 	problems = append(problems, oidcProblems...)
-	if len(providers) == 0 && len(oidcProviders) == 0 {
+	apple, appleProblems := loadApple(lookup)
+	problems = append(problems, appleProblems...)
+	microsoftTenantName := strings.ToLower(valueOr(lookup, "OAUTH_MICROSOFT_TENANT", "common"))
+	if !microsoftTenant.MatchString(microsoftTenantName) {
+		problems = append(problems, errors.New("OAUTH_MICROSOFT_TENANT must be common, organizations, consumers, a tenant ID or a tenant domain"))
+	}
+	if len(providers) == 0 && len(oidcProviders) == 0 && apple == nil {
 		return nil, problems
 	}
 
@@ -192,7 +207,43 @@ func loadOAuth(lookup func(string) (string, bool)) (*OAuthConfig, []error) {
 	if len(problems) > 0 {
 		return nil, problems
 	}
-	return &OAuthConfig{PublicURL: publicURL, Providers: providers, OIDCProviders: oidcProviders}, nil
+	return &OAuthConfig{
+		PublicURL: publicURL, Providers: providers, MicrosoftTenant: microsoftTenantName, Apple: apple, OIDCProviders: oidcProviders,
+	}, nil
+}
+
+// loadApple reads OAUTH_APPLE_CLIENT_ID, _TEAM_ID, _KEY_ID and _PRIVATE_KEY; Sign in with Apple is
+// on when any is set, and then needs all four.
+func loadApple(lookup func(string) (string, bool)) (*oauth.AppleSettings, []error) {
+	settings := oauth.AppleSettings{
+		ClientID: valueOr(lookup, "OAUTH_APPLE_CLIENT_ID", ""),
+		TeamID:   valueOr(lookup, "OAUTH_APPLE_TEAM_ID", ""),
+		KeyID:    valueOr(lookup, "OAUTH_APPLE_KEY_ID", ""),
+	}
+	encodedKey := valueOr(lookup, "OAUTH_APPLE_PRIVATE_KEY", "")
+	if settings.ClientID == "" && settings.TeamID == "" && settings.KeyID == "" && encodedKey == "" {
+		return nil, nil
+	}
+
+	var problems []error
+	if settings.ClientID == "" {
+		problems = append(problems, errors.New("OAUTH_APPLE_CLIENT_ID must be the Services ID, such as com.example.web"))
+	}
+	if len(settings.TeamID) != 10 {
+		problems = append(problems, errors.New("OAUTH_APPLE_TEAM_ID must be the 10-character team ID"))
+	}
+	if len(settings.KeyID) != 10 {
+		problems = append(problems, errors.New("OAUTH_APPLE_KEY_ID must be the 10-character ID of the Sign in with Apple key"))
+	}
+	key, err := oauth.ParseApplePrivateKey(encodedKey)
+	if err != nil {
+		problems = append(problems, fmt.Errorf("OAUTH_APPLE_PRIVATE_KEY: %w", err))
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	settings.PrivateKey = key
+	return &settings, nil
 }
 
 // loadOIDCProviders reads the providers named in OAUTH_OIDC_PROVIDERS, each configured by

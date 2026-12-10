@@ -183,6 +183,12 @@ func oauthProviders(settings *config.OAuthConfig) map[string]account.OAuthProvid
 	if github, found := settings.Providers["github"]; found {
 		providers["github"] = oauth.NewGitHub(github, oauth.GitHubEndpoints, client)
 	}
+	if microsoft, found := settings.Providers["microsoft"]; found {
+		providers["microsoft"] = oauth.NewMicrosoft(oauth.MicrosoftSettings{Credentials: microsoft, Tenant: settings.MicrosoftTenant}, client, time.Now)
+	}
+	if settings.Apple != nil {
+		providers["apple"] = oauth.NewApple(*settings.Apple, client, time.Now)
+	}
 	for _, oidc := range settings.OIDCProviders {
 		providers[oidc.Name] = oauth.NewOIDC(oidc, client, time.Now)
 	}

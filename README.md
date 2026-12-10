@@ -1,6 +1,6 @@
 # baseveo-auth
 
-Baseveo authentication: sign-up and sign-in with email and password, passwordless sign-in through a link or code received by email, sign-in with Google, GitHub or any OpenID Connect provider (OAuth), anonymous sign-in, TOTP second factor, address confirmation and password reset by email, sessions, JWT issuance and refresh, user administration.
+Baseveo authentication: sign-up and sign-in with email and password, passwordless sign-in through a link or code received by email, sign-in with Google, GitHub, Apple, Microsoft or any OpenID Connect provider (OAuth), anonymous sign-in, TOTP second factor, address confirmation and password reset by email, sessions, JWT issuance and refresh, user administration.
 
 Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-service platform.
 
@@ -23,6 +23,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `POST /otp` | `{"email", "create_user", "data"}`; `create_user` is `true` by default, `data` becomes the `user_metadata` of a created account | 202, whether or not an email is sent |
 | `GET /authorize?provider&redirect_to&code_challenge&code_challenge_method=S256` | opened by the browser, without an API key | 302 to the provider |
 | `GET /callback` | opened by the provider, without an API key | 302 to `redirect_to?code=…` or `redirect_to?error=…` |
+| `POST /callback` | form posted by Apple, without an API key | 303 to `redirect_to?code=…` or `redirect_to?error=…` |
 | `POST /anonymous` | `{"data"}`, optional, becomes `user_metadata` | 201 and a session for an anonymous user; see "Anonymous sign-in" |
 | `POST /factors` | `Authorization` header, `{"factor_type": "totp", "friendly_name", "issuer"}` | 200 and `{"id", "factor_type", "friendly_name", "totp": {"secret", "uri", "qr_code"}}`; see "Second factor" |
 | `POST /factors/{id}/challenge` | `Authorization` header | 200 and `{"id", "expires_at"}` |
@@ -106,7 +107,7 @@ The gateway's rate limit slows mass creation. No anonymous account is purged aut
 
 ## Metadata in policies
 
-`user_metadata`, which the user writes, and `app_metadata`, which only `service_role` writes, are also claims of the access token. A change only shows up there when the session is refreshed. `app_metadata` contains `provider` (first sign-in method: `email`, `google`, `github`, the name of an OpenID Connect provider) and `providers` (all those used), maintained by the service. RLS policies read both through `baseveo.user_metadata()` and `baseveo.app_metadata()`. Only `app_metadata` is suitable for access decisions. They also read all claims through `baseveo.jwt()`, the session's level through `baseveo.aal()` and anonymity through `baseveo.is_anonymous()`: `USING (baseveo.aal() = 'aal2')` requires a second factor.
+`user_metadata`, which the user writes, and `app_metadata`, which only `service_role` writes, are also claims of the access token. A change only shows up there when the session is refreshed. `app_metadata` contains `provider` (first sign-in method: `email`, `google`, `github`, `apple`, `microsoft`, the name of an OpenID Connect provider) and `providers` (all those used), maintained by the service. RLS policies read both through `baseveo.user_metadata()` and `baseveo.app_metadata()`. Only `app_metadata` is suitable for access decisions. They also read all claims through `baseveo.jwt()`, the session's level through `baseveo.aal()` and anonymity through `baseveo.is_anonymous()`: `USING (baseveo.aal() = 'aal2')` requires a second factor.
 
 ## Errors
 
@@ -149,7 +150,7 @@ Emails are sent in the background, after the response: a sending failure shows u
 
 ## OAuth
 
-Sign-in with Google, GitHub or any OpenID Connect provider, using "authorization code" with PKCE and only that: no token goes through a URL.
+Sign-in with Google, GitHub, Apple, Microsoft or any OpenID Connect provider, using "authorization code" with PKCE and only that: no token goes through a URL.
 
 1. The application draws a random `code_verifier` (43 to 128 characters), computes `code_challenge`, the SHA-256 of the verifier in base64url without `=`, and sends the browser to `GET /auth/v1/authorize?provider=github&redirect_to=…&code_challenge=…&code_challenge_method=S256`.
 2. After signing in at the provider, the browser comes back to `redirect_to?code=…`.
@@ -166,6 +167,25 @@ Any OpenID Connect provider (Keycloak, Authentik, Okta, Auth0, Zitadel, Dex, an 
 - `sub` identifies the account at the provider. The address and `email_verified` come from the ID token, or from the userinfo endpoint when the ID token has no address. As for the other providers, only an address marked as verified can reach an existing account.
 - The client authenticates with `client_secret_basic`, or with `client_secret_post` when the provider supports only that.
 - A provider's identities are stored under its name: renaming it in `OAUTH_OIDC_PROVIDERS` unlinks the accounts that signed in with it.
+
+### Microsoft
+
+Work, school and personal Microsoft accounts, through the Microsoft identity platform (Entra ID). Register an application in the Entra admin center with `PUBLIC_URL/auth/v1/callback` as web redirect URI, then set `OAUTH_MICROSOFT_CLIENT_ID`, `OAUTH_MICROSOFT_CLIENT_SECRET` and, to restrict who signs in, `OAUTH_MICROSOFT_TENANT` (`common` by default).
+
+- With `common` and `organizations`, the ID token's issuer depends on the account's tenant: it must be `https://login.microsoftonline.com/<tid>/v2.0`, with the token's own `tid`. `organizations` refuses personal accounts; a tenant ID or domain accepts only that tenant.
+- Microsoft does not say whether an address is verified, and a work or school tenant can give its users any address, even one it does not own. The address is therefore trusted only for a personal account, or when the optional `xms_edov` claim says that the tenant owns the address's domain. Add `xms_edov` to the ID token in the application's "Token configuration"; without it, a work or school account that is not linked yet comes back with `error=email_not_verified`, as for any provider that does not vouch for the address.
+
+### Apple
+
+Sign in with Apple, on the web. In the Apple Developer account, create a Services ID with `PUBLIC_URL/auth/v1/callback` as return URL, and a Sign in with Apple key. Then set `OAUTH_APPLE_CLIENT_ID` (the Services ID), `OAUTH_APPLE_TEAM_ID`, `OAUTH_APPLE_KEY_ID` and `OAUTH_APPLE_PRIVATE_KEY` (the content of the `.p8` file).
+
+- The client secret is a JWT signed with this key, made for each sign-in and valid for 5 minutes: there is no secret to renew.
+- Apple sends the browser back with a form POST, which the gateway lets through without an API key.
+- Apple gives the user's name only at the first sign-in, and outside the ID token: the service stores it as `user_metadata.full_name` when it creates the account. Later sign-ins, and accounts that already existed, do not change it.
+- The address can be a private relay (`…@privaterelay.appleid.com`); Apple marks it as verified.
+- Apple does not document PKCE: the service does not send it to Apple, and relies on the nonce and on the client secret. The application's own PKCE towards Baseveo does not change.
+
+The other providers that give a name (`name` claim of Microsoft and OpenID Connect providers) store it the same way, as `full_name`.
 
 On first sign-in, an existing account with the same address receives the provider's identity, provided the provider has verified the address; otherwise the browser comes back with `error=email_not_verified`. An unknown address gives an account without a password, already confirmed. An unconfirmed account loses its password and its sessions, as with a magic link. Other errors come back as `error=access_denied` (refused at the provider) or `error=server_error` (details in the service's logs).
 
@@ -189,7 +209,10 @@ On first sign-in, an existing account with the same address receives the provide
 | `PUBLIC_URL` | required with an OAuth provider | Public address of the gateway; register `PUBLIC_URL/auth/v1/callback` with each provider |
 | `OAUTH_GOOGLE_CLIENT_ID`, `OAUTH_GOOGLE_CLIENT_SECRET` | empty | Enables Google sign-in |
 | `OAUTH_GITHUB_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_SECRET` | empty | Enables GitHub sign-in |
-| `OAUTH_OIDC_PROVIDERS` | empty | Names of the OpenID Connect providers, comma-separated: lowercase letters, digits and `_`, 32 characters at most, other than `google`, `github`, `email` and `anonymous` |
+| `OAUTH_MICROSOFT_CLIENT_ID`, `OAUTH_MICROSOFT_CLIENT_SECRET` | empty | Enables Microsoft sign-in |
+| `OAUTH_MICROSOFT_TENANT` | `common` | `common`, `organizations` (work and school accounts), `consumers` (personal accounts), or one tenant's ID or domain |
+| `OAUTH_APPLE_CLIENT_ID`, `OAUTH_APPLE_TEAM_ID`, `OAUTH_APPLE_KEY_ID`, `OAUTH_APPLE_PRIVATE_KEY` | empty | Enables Sign in with Apple: Services ID, team ID, key ID and the content of the `.p8` key file (line breaks may be written `\n`) |
+| `OAUTH_OIDC_PROVIDERS` | empty | Names of the OpenID Connect providers, comma-separated: lowercase letters, digits and `_`, 32 characters at most, other than `google`, `github`, `apple`, `microsoft`, `email` and `anonymous` |
 | `OAUTH_<NAME>_ISSUER` | required for each OpenID Connect provider | Issuer URL, in https (http only on `localhost`, for development) |
 | `OAUTH_<NAME>_CLIENT_ID`, `OAUTH_<NAME>_CLIENT_SECRET` | required for each OpenID Connect provider | Baseveo's client at the provider |
 | `OAUTH_<NAME>_SCOPES` | `email` | Scopes requested besides `openid`, separated by commas or spaces |
@@ -232,7 +255,7 @@ docker stop baseveo-auth-test-db
 
 - Second factor: WebAuthn and passkeys, recovery codes, SMS; rotation of `MFA_ENCRYPTION_KEY`.
 - Anonymous sign-in: conversion through the 6-digit code (only the link works, since there is no current address to give), linking an OAuth identity, CAPTCHA.
-- OAuth: providers that need their own code (Apple, Microsoft multi-tenant, GitLab, Discord…), `private_key_jwt` client authentication, return to a mobile application scheme (`myapp://`), list of identities in `GET /user`.
+- OAuth: GitLab, Discord and other providers (#27), Sign in with Apple from native apps (#11), `private_key_jwt` client authentication, return to a mobile application scheme (`myapp://`), list of identities in `GET /user`.
 - `redirect_to` in links sent by email, customizable email templates, cleanup of expired tokens and never-confirmed accounts.
 
 ## License

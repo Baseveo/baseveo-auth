@@ -36,6 +36,8 @@ type Profile struct {
 	ID            string
 	Email         string
 	EmailVerified bool
+	// Name is the account's full name, when the provider gives it.
+	Name string
 }
 
 // Credentials identify Baseveo as an OAuth client of a provider.
@@ -61,6 +63,9 @@ type CodeExchange struct {
 	// Nonce is the one sent in the AuthorizationRequest of the same sign-in.
 	Nonce       string
 	RedirectURI string
+	// User is the user parameter that Apple posts to the callback at the first sign-in: JSON
+	// with the name, which the ID token never carries. Nothing vouches for it.
+	User string
 }
 
 // Endpoints are a provider's URLs; tests point them at fakes.
@@ -122,13 +127,15 @@ func (provider *Provider) AuthorizationURL(_ context.Context, authorization Auth
 // only when there is one.
 func authorizationURL(endpoint, clientID, scope string, authorization AuthorizationRequest) string {
 	query := url.Values{
-		"client_id":             {clientID},
-		"redirect_uri":          {authorization.RedirectURI},
-		"response_type":         {"code"},
-		"scope":                 {scope},
-		"state":                 {authorization.State},
-		"code_challenge":        {authorization.CodeChallenge},
-		"code_challenge_method": {"S256"},
+		"client_id":     {clientID},
+		"redirect_uri":  {authorization.RedirectURI},
+		"response_type": {"code"},
+		"scope":         {scope},
+		"state":         {authorization.State},
+	}
+	if authorization.CodeChallenge != "" {
+		query.Set("code_challenge", authorization.CodeChallenge)
+		query.Set("code_challenge_method", "S256")
 	}
 	if authorization.Nonce != "" {
 		query.Set("nonce", authorization.Nonce)
@@ -223,11 +230,13 @@ type tokenRequest struct {
 
 func (token tokenRequest) send(ctx context.Context, client *http.Client, target any) error {
 	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {token.exchange.Code},
-		"redirect_uri":  {token.exchange.RedirectURI},
-		"client_id":     {token.credentials.ClientID},
-		"code_verifier": {token.exchange.CodeVerifier},
+		"grant_type":   {"authorization_code"},
+		"code":         {token.exchange.Code},
+		"redirect_uri": {token.exchange.RedirectURI},
+		"client_id":    {token.credentials.ClientID},
+	}
+	if token.exchange.CodeVerifier != "" {
+		form.Set("code_verifier", token.exchange.CodeVerifier)
 	}
 	if !token.basicAuthentication {
 		form.Set("client_secret", token.credentials.ClientSecret)

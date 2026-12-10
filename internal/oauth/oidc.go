@@ -60,12 +60,32 @@ type OIDCProvider struct {
 	scope    string
 	client   *http.Client
 	now      func() time.Time
+	// quirks adapt the protocol to providers that stray from it, such as Apple and Microsoft.
+	quirks oidcQuirks
 
 	mutex       sync.Mutex
 	discovery   *discoveryDocument
 	discoveryAt time.Time
 	keys        []jsonWebKey
 	keysAt      time.Time
+}
+
+// oidcQuirks are a provider's departures from plain OpenID Connect. The zero value is plain
+// OpenID Connect.
+type oidcQuirks struct {
+	// acceptsDocumentIssuer replaces the rule that the discovery document names the configured
+	// issuer.
+	acceptsDocumentIssuer func(documentIssuer string) bool
+	// tokenIssuer gives the issuer that the ID token must carry, instead of the document's.
+	tokenIssuer func(documentIssuer string, claims idTokenClaims) (string, error)
+	// clientSecret builds the client secret at each code exchange, instead of a fixed one.
+	clientSecret func(now time.Time) (string, error)
+	// authorizationParameters are added to the authorization URL.
+	authorizationParameters url.Values
+	// withoutPKCE leaves out the PKCE challenge and verifier, for providers that refuse them.
+	withoutPKCE bool
+	// profile adjusts the profile read from the ID token.
+	profile func(claims idTokenClaims, exchange CodeExchange, profile Profile) (Profile, error)
 }
 
 // discoveryDocument holds the fields of OpenID Connect Discovery 1.0 that sign-in uses.
@@ -95,6 +115,9 @@ func NewOIDC(settings OIDCSettings, client *http.Client, now func() time.Time) *
 	return &OIDCProvider{settings: settings, scope: strings.Join(scopes, " "), client: client, now: now}
 }
 
+// Name is the provider's name, as given in its settings.
+func (provider *OIDCProvider) Name() string { return provider.settings.Name }
+
 // AuthorizationURL is where the browser goes to sign in at the provider.
 func (provider *OIDCProvider) AuthorizationURL(ctx context.Context, authorization AuthorizationRequest) (string, error) {
 	if authorization.Nonce == "" {
@@ -104,7 +127,14 @@ func (provider *OIDCProvider) AuthorizationURL(ctx context.Context, authorizatio
 	if err != nil {
 		return "", err
 	}
-	return authorizationURL(discovery.AuthorizationEndpoint, provider.settings.Credentials.ClientID, provider.scope, authorization), nil
+	if provider.quirks.withoutPKCE {
+		authorization.CodeChallenge = ""
+	}
+	providerURL := authorizationURL(discovery.AuthorizationEndpoint, provider.settings.Credentials.ClientID, provider.scope, authorization)
+	if len(provider.quirks.authorizationParameters) > 0 {
+		providerURL += "&" + provider.quirks.authorizationParameters.Encode()
+	}
+	return providerURL, nil
 }
 
 // Exchange trades the provider's code for tokens and returns the account named by the ID token.
@@ -120,8 +150,17 @@ func (provider *OIDCProvider) Exchange(ctx context.Context, exchange CodeExchang
 		IDToken     string `json:"id_token"`
 		Error       string `json:"error"`
 	}
+	credentials := provider.settings.Credentials
+	if provider.quirks.clientSecret != nil {
+		if credentials.ClientSecret, err = provider.quirks.clientSecret(provider.now()); err != nil {
+			return Profile{}, fmt.Errorf("build %s client secret: %w", name, err)
+		}
+	}
+	if provider.quirks.withoutPKCE {
+		exchange.CodeVerifier = ""
+	}
 	request := tokenRequest{
-		endpoint: discovery.TokenEndpoint, credentials: provider.settings.Credentials, exchange: exchange,
+		endpoint: discovery.TokenEndpoint, credentials: credentials, exchange: exchange,
 		basicAuthentication: usesBasicAuthentication(discovery.TokenEndpointAuthMethodsSupported),
 	}
 	if err := request.send(ctx, provider.client, &token); err != nil {
@@ -135,11 +174,19 @@ func (provider *OIDCProvider) Exchange(ctx context.Context, exchange CodeExchang
 	if err != nil {
 		return Profile{}, fmt.Errorf("check %s ID token: %w", name, err)
 	}
-	profile := Profile{ID: claims.Subject, Email: claims.Email, EmailVerified: bool(claims.EmailVerified)}
+	profile := Profile{ID: claims.Subject, Email: claims.Email, EmailVerified: bool(claims.EmailVerified), Name: claims.Name}
 	if profile.Email == "" && discovery.UserinfoEndpoint != "" && token.AccessToken != "" {
 		profile, err = provider.readUserinfo(ctx, discovery.UserinfoEndpoint, token.AccessToken, claims.Subject)
 		if err != nil {
 			return Profile{}, fmt.Errorf("read %s userinfo: %w", name, err)
+		}
+		if profile.Name == "" {
+			profile.Name = claims.Name
+		}
+	}
+	if provider.quirks.profile != nil {
+		if profile, err = provider.quirks.profile(claims, exchange, profile); err != nil {
+			return Profile{}, fmt.Errorf("read %s profile: %w", name, err)
 		}
 	}
 	return profile, nil
@@ -158,15 +205,21 @@ type idTokenClaims struct {
 	AuthorizedParty string       `json:"azp"`
 	Email           string       `json:"email"`
 	EmailVerified   flexibleBool `json:"email_verified"`
+	Name            string       `json:"name"`
+	// TenantID is Microsoft's tenant (directory) of the account.
+	TenantID string `json:"tid"`
+	// EmailDomainOwnerVerified is Microsoft's optional xms_edov claim: the tenant owns the
+	// domain of the address.
+	EmailDomainOwnerVerified flexibleBool `json:"xms_edov"`
 }
 
 // verifyIDToken applies OpenID Connect Core 1.0 section 3.1.3.7: signature by one of the
 // provider's keys, issuer, audience, authorized party, expiry, issue time and nonce.
 func (provider *OIDCProvider) verifyIDToken(ctx context.Context, discovery discoveryDocument, rawToken, nonce string) (idTokenClaims, error) {
 	clientID := provider.settings.Credentials.ClientID
+	// The issuer is checked below, as some providers' issuer depends on the account.
 	parser := jwt.NewParser(
 		jwt.WithValidMethods(idTokenAlgorithms),
-		jwt.WithIssuer(discovery.Issuer),
 		jwt.WithAudience(clientID),
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
@@ -183,6 +236,15 @@ func (provider *OIDCProvider) verifyIDToken(ctx context.Context, discovery disco
 		return idTokenClaims{}, err
 	}
 
+	expectedIssuer := discovery.Issuer
+	if provider.quirks.tokenIssuer != nil {
+		if expectedIssuer, err = provider.quirks.tokenIssuer(discovery.Issuer, claims); err != nil {
+			return idTokenClaims{}, err
+		}
+	}
+	if claims.Issuer != expectedIssuer {
+		return idTokenClaims{}, fmt.Errorf("issuer %q instead of %q", claims.Issuer, expectedIssuer)
+	}
 	if claims.Subject == "" {
 		return idTokenClaims{}, errors.New("no subject")
 	}
@@ -205,6 +267,7 @@ func (provider *OIDCProvider) readUserinfo(ctx context.Context, endpoint, access
 		Subject       string       `json:"sub"`
 		Email         string       `json:"email"`
 		EmailVerified flexibleBool `json:"email_verified"`
+		Name          string       `json:"name"`
 	}
 	if err := getJSON(ctx, provider.client, endpoint, accessToken, &claims); err != nil {
 		return Profile{}, err
@@ -212,7 +275,7 @@ func (provider *OIDCProvider) readUserinfo(ctx context.Context, endpoint, access
 	if claims.Subject != subject {
 		return Profile{}, errors.New("subject differs from the ID token's")
 	}
-	return Profile{ID: subject, Email: claims.Email, EmailVerified: bool(claims.EmailVerified)}, nil
+	return Profile{ID: subject, Email: claims.Email, EmailVerified: bool(claims.EmailVerified), Name: claims.Name}, nil
 }
 
 // discover returns the provider's discovery document, read at the first sign-in and then at most
@@ -243,7 +306,11 @@ func (provider *OIDCProvider) fetchDiscovery(ctx context.Context) (discoveryDocu
 	}
 	// OpenID Connect Discovery 1.0 section 4.3: the document must name the issuer it was read for,
 	// or a document served elsewhere could choose whose tokens are accepted.
-	if document.Issuer != issuer {
+	accepted := document.Issuer == issuer
+	if provider.quirks.acceptsDocumentIssuer != nil {
+		accepted = provider.quirks.acceptsDocumentIssuer(document.Issuer)
+	}
+	if !accepted {
 		return discoveryDocument{}, fmt.Errorf("the document names issuer %q instead of %q", document.Issuer, issuer)
 	}
 	endpoints := []struct{ field, value string }{
