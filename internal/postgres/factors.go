@@ -76,27 +76,51 @@ func (store *Store) FindFactor(ctx context.Context, userID, factorID string) (ac
 	return factor, nil
 }
 
-// DeleteFactor removes a factor of the user; its challenges go with it (ON DELETE CASCADE).
+// DeleteFactor removes a factor of the user; its challenges go with it (ON DELETE CASCADE), and
+// the recovery codes go with the last verified factor. The user's row is locked meanwhile, as
+// ReplaceRecoveryCodes locks it, so that no codes are stored for a user left without a factor.
 func (store *Store) DeleteFactor(ctx context.Context, userID, factorID string) error {
-	tag, err := store.pool.Exec(ctx, `DELETE FROM auth.mfa_factors WHERE id = $1::uuid AND user_id = $2::uuid`, factorID, userID)
-	if isInvalidID(err) {
-		return account.ErrFactorNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("delete factor: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return account.ErrFactorNotFound
-	}
-	return nil
+	return pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
+		_, err := transaction.Exec(ctx, `SELECT FROM auth.users WHERE id = $1::uuid FOR UPDATE`, userID)
+		if isInvalidID(err) {
+			return account.ErrFactorNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock user: %w", err)
+		}
+		tag, err := transaction.Exec(ctx, `DELETE FROM auth.mfa_factors WHERE id = $1::uuid AND user_id = $2::uuid`, factorID, userID)
+		if isInvalidID(err) {
+			return account.ErrFactorNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("delete factor: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return account.ErrFactorNotFound
+		}
+		_, err = transaction.Exec(ctx, `
+			DELETE FROM auth.mfa_recovery_codes
+			WHERE user_id = $1::uuid
+			  AND NOT EXISTS (SELECT FROM auth.mfa_factors WHERE user_id = $1::uuid AND status = 'verified')`,
+			userID)
+		if err != nil {
+			return fmt.Errorf("delete recovery codes: %w", err)
+		}
+		return nil
+	})
 }
 
-// DeleteFactors removes every factor of the user.
+// DeleteFactors removes every factor of the user, and their recovery codes.
 func (store *Store) DeleteFactors(ctx context.Context, userID string) error {
-	if _, err := store.pool.Exec(ctx, `DELETE FROM auth.mfa_factors WHERE user_id = $1::uuid`, userID); err != nil {
-		return fmt.Errorf("delete factors: %w", err)
-	}
-	return nil
+	return pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
+		if _, err := transaction.Exec(ctx, `DELETE FROM auth.mfa_factors WHERE user_id = $1::uuid`, userID); err != nil {
+			return fmt.Errorf("delete factors: %w", err)
+		}
+		if _, err := transaction.Exec(ctx, `DELETE FROM auth.mfa_recovery_codes WHERE user_id = $1::uuid`, userID); err != nil {
+			return fmt.Errorf("delete recovery codes: %w", err)
+		}
+		return nil
+	})
 }
 
 // CreateChallenge stores a challenge, and removes the factor's expired ones so they do not pile up.

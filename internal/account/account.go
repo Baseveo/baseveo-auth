@@ -106,6 +106,8 @@ const (
 	MethodOAuth     = "oauth"
 	MethodAnonymous = "anonymous"
 	MethodTOTP      = "totp"
+	// MethodRecoveryCode is a recovery code used in place of a code of the second factor.
+	MethodRecoveryCode = "recovery_code"
 )
 
 // AuthenticationMethod is one way the user proved who they are in a session, and when.
@@ -327,4 +329,5 @@ type Store interface {
 	// code gives ErrInvalidAuthCode.
 	UseAuthCode(ctx context.Context, hash []byte, usedAt time.Time) (UsedAuthCode, error)
 	FactorStore
+	RecoveryCodeStore
 }

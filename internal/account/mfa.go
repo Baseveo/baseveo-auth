@@ -133,8 +133,9 @@ type FactorStore interface {
 	// FindFactor returns the user's factor, or ErrFactorNotFound, including for an invalid ID.
 	FindFactor(ctx context.Context, userID, factorID string) (StoredFactor, error)
 	// DeleteFactor removes the user's factor and its challenges, or returns ErrFactorNotFound.
+	// Removing the user's last verified factor removes their recovery codes too.
 	DeleteFactor(ctx context.Context, userID, factorID string) error
-	// DeleteFactors removes every factor of the user.
+	// DeleteFactors removes every factor of the user, and their recovery codes.
 	DeleteFactors(ctx context.Context, userID string) error
 	// CreateChallenge stores a challenge and returns it.
 	CreateChallenge(ctx context.Context, challenge NewChallenge) (Challenge, error)
@@ -147,10 +148,11 @@ type FactorStore interface {
 	VerifyChallenge(ctx context.Context, attempt ChallengeAttempt, maximumAttempts int, check CodeCheck) (Factor, error)
 }
 
-// FactorKey encrypts TOTP secrets; encryption.Key implements it.
+// FactorKey encrypts TOTP secrets and digests recovery codes; encryption.Key implements it.
 type FactorKey interface {
 	Seal(random io.Reader, plaintext, associatedData []byte) ([]byte, error)
 	Open(sealed, associatedData []byte) ([]byte, error)
+	Digest(message []byte) []byte
 }
 
 // Caller is the signed-in user of a request, as their access token describes them.

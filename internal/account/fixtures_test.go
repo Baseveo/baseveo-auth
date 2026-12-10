@@ -166,6 +166,7 @@ type memoryStore struct {
 	oauth         memoryOAuth
 	factors       map[string]*account.StoredFactor
 	challenges    map[string]*memoryChallenge
+	recoveryCodes map[string][]*memoryRecoveryCode
 }
 
 type memoryOneTimeToken struct {
@@ -205,6 +206,7 @@ func newMemoryStore() *memoryStore {
 		oauth:         newMemoryOAuth(),
 		factors:       map[string]*account.StoredFactor{},
 		challenges:    map[string]*memoryChallenge{},
+		recoveryCodes: map[string][]*memoryRecoveryCode{},
 	}
 }
 

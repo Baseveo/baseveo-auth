@@ -87,6 +87,9 @@ func (store *memoryStore) DeleteFactor(_ context.Context, userID, factorID strin
 	}
 	delete(store.factors, factorID)
 	store.syncFactors(userID)
+	if !store.hasVerifiedFactor(userID) {
+		delete(store.recoveryCodes, userID)
+	}
 	return nil
 }
 
@@ -99,6 +102,7 @@ func (store *memoryStore) DeleteFactors(_ context.Context, userID string) error 
 		}
 	}
 	store.syncFactors(userID)
+	delete(store.recoveryCodes, userID)
 	return nil
 }
 
