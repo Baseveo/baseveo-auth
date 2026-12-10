@@ -122,6 +122,16 @@ The gateway's rate limit slows mass creation. No anonymous account is purged aut
 
 `user_metadata`, which the user writes, and `app_metadata`, which only `service_role` writes, are also claims of the access token. A change only shows up there when the session is refreshed. `app_metadata` contains `provider` (first sign-in method: `email`, `google`, `github`, `apple`, `microsoft`, the name of an OpenID Connect provider) and `providers` (all those used), maintained by the service. RLS policies read both through `baseveo.user_metadata()` and `baseveo.app_metadata()`. Only `app_metadata` is suitable for access decisions. They also read all claims through `baseveo.jwt()`, the session's level through `baseveo.aal()` and anonymity through `baseveo.is_anonymous()`: `USING (baseveo.aal() = 'aal2')` requires a second factor.
 
+## Cleanup
+
+The service deletes the rows it no longer needs at startup, then every hour:
+
+- refresh tokens, email links and codes, OAuth states and codes, and second factor challenges that expired or were used more than 24 hours ago. Until then, a late request still gets its precise reason (`link_used`, `link_expired`, `refresh_token_reused`, `refresh_token_expired`); after, it gets `unknown_link` or `unknown_refresh_token`;
+- sessions revoked more than 24 hours ago, and sessions whose refresh tokens have all been deleted;
+- accounts that never confirmed their address nor signed in, created more than `UNCONFIRMED_USER_RETENTION` ago (7 days by default) and without a link still valid, so that an address used for a sign-up its owner never confirmed, or for an invitation never accepted, becomes free again. Anonymous and soft-deleted users stay. An account that a table of the application references without `ON DELETE CASCADE` is kept, with a warning in the logs. `UNCONFIRMED_USER_RETENTION=0` keeps every such account.
+
+Each run logs how many rows it deleted. A failed run is logged and tried again an hour later.
+
 ## Errors
 
 Error format: `{"error", "message"}`, plus optional fields that only appear when they have a value: `reason` (precise case), `parameter` (body field or URL parameter involved, or `body`), `position` (character of the JSON body where parsing failed, starting at 1), `expected` (accepted values) and `suggestion` (closest accepted value).
@@ -277,6 +287,7 @@ On first sign-in, an existing account with the same address receives the provide
 | `EMAIL_TEMPLATES_DIR` | empty: built-in templates | Directory of email templates, see "Email templates"; requires `SMTP_HOST` |
 | `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets and keys the digests of recovery codes; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
 | `ANONYMOUS_SIGN_IN_ENABLED` | `false` | `true` opens `POST /anonymous` |
+| `UNCONFIRMED_USER_RETENTION` | `168h` | How long an account that never confirmed its address nor signed in is kept, see "Cleanup"; `0` keeps them, otherwise at least `24h` |
 | `PASSWORD_MIN_LENGTH` | `15` | Fewest characters a password may have, from 8 to 64. Below 15, NIST SP 800-63B expects a second factor; `GET /settings` returns the value so that sign-up forms can show it |
 | `PORT` | `8001` | Listening port |
 
@@ -315,7 +326,6 @@ docker stop baseveo-auth-test-db
 - Second factor: WebAuthn and passkeys, recovery codes, SMS; rotation of `MFA_ENCRYPTION_KEY`.
 - Anonymous sign-in: conversion through the 6-digit code (only the link works, since there is no current address to give), linking an OAuth identity, CAPTCHA.
 - OAuth: GitLab, Discord and other providers (#27), Sign in with Apple from native apps (#11), `private_key_jwt` client authentication, list of identities in `GET /user`.
-- Cleanup of expired tokens and never-confirmed accounts.
 
 ## License
 
