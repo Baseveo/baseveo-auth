@@ -29,7 +29,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `POST /factors/{id}/challenge` | `Authorization` header | 200 and `{"id", "expires_at"}` |
 | `POST /factors/{id}/verify` | `Authorization` header, `{"challenge_id", "code"}` | 200 and an `aal2` session |
 | `DELETE /factors/{id}` | `Authorization` header | 204 |
-| `GET /settings` | `anon` key | 200 and `{"providers", "email_enabled", "email_confirmation_required", "mfa_enabled", "anonymous_sign_in_enabled"}` |
+| `GET /settings` | `anon` key | 200 and `{"providers", "email_enabled", "email_confirmation_required", "mfa_enabled", "anonymous_sign_in_enabled", "password_min_length"}` |
 | `GET /admin/users?page=1&per_page=50&email=&anonymous=` | `service_role` key | 200 and `{"users", "total"}` |
 | `POST /admin/users` | `service_role` key, `{"email", "password"}` | 201 and the user, without a session |
 | `GET /admin/users/{id}` | `service_role` key | 200 and the user, even if soft-deleted |
@@ -120,11 +120,11 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 | `rate_limited` | `email_sent_recently` (status 429) |
 | `invalid_grant` | `invalid_credentials` (unknown email or wrong password, without distinction), `unknown_refresh_token`, `refresh_token_expired`, `refresh_token_reused` (the session is then closed), `session_revoked`, `invalid_auth_code`, `code_verifier_mismatch`, `user_not_found` (account deleted between the OAuth code and its exchange) |
 | `invalid_link` | `unknown_link` (unknown link or one replaced by a more recent email), `link_used`, `link_expired`, `invalid_code` (wrong, expired or exhausted code, or unknown address, without distinction) |
-| `weak_password` | `password_too_short` (fewer than 15 characters), `password_too_long` (more than 256 bytes), `password_too_common` (in the embedded list of leaked passwords), `password_contains_email` (contains the address, or the part before `@` from 4 characters) |
+| `weak_password` | `password_too_short` (fewer than `PASSWORD_MIN_LENGTH` characters, 15 by default), `password_too_long` (more than 256 bytes), `password_too_common` (in the embedded list of leaked passwords), `password_contains_email` (contains the address, or the part before `@` from 4 characters) |
 | `invalid_token` | `missing_token`, `invalid_token`, `token_expired` (refresh the session), `user_not_found` (account deleted since), `session_revoked` (session closed during a factor verification) |
 | `not_found` | `unknown_route` |
 
-Password rules follow NIST SP 800-63B: length first, no composition rules. The list of common passwords is embedded (`internal/password/common_passwords.txt`, about 11,000 entries): no password, nor any part of its hash, leaves the service. It comes from SecLists' "1 million" list (MIT license, see `common_passwords.LICENSE`), reduced to entries of 15 characters or more, in lowercase; the comparison ignores case.
+Password rules follow NIST SP 800-63B: length first, no composition rules. The minimum length is 15 characters by default, what NIST asks of a password that is the only factor; `PASSWORD_MIN_LENGTH` lowers it to 8 at least, NIST's minimum for a password used with a second factor, for applications that cannot impose 15 characters. The list of common passwords is embedded (`internal/password/common_passwords.txt.gz`, about 477,000 entries, decompressed on the first check): no password, nor any part of its hash, leaves the service. It comes from SecLists' "1 million" list (MIT license, see `common_passwords.LICENSE`), reduced to entries of 8 characters or more, in lowercase; the comparison ignores case.
 
 Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `forbidden`, `user_not_found` and `internal_error`.
 
@@ -264,6 +264,7 @@ On first sign-in, an existing account with the same address receives the provide
 | `EMAIL_TEMPLATES_DIR` | empty: built-in templates | Directory of email templates, see "Email templates"; requires `SMTP_HOST` |
 | `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
 | `ANONYMOUS_SIGN_IN_ENABLED` | `false` | `true` opens `POST /anonymous` |
+| `PASSWORD_MIN_LENGTH` | `15` | Fewest characters a password may have, from 8 to 64. Below 15, NIST SP 800-63B expects a second factor; `GET /settings` returns the value so that sign-up forms can show it |
 | `PORT` | `8001` | Listening port |
 
 ## Running

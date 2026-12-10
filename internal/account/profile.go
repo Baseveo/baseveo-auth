@@ -59,7 +59,7 @@ func (service *Service) UpdateUser(ctx context.Context, caller Caller, update Us
 		return User{}, err
 	}
 	if update.Password != nil {
-		if err := checkPasswordStrength(*update.Password, current.Email); err != nil {
+		if err := checkPasswordStrength(*update.Password, current.Email, service.passwordMinLength()); err != nil {
 			return User{}, err
 		}
 	}
@@ -136,6 +136,8 @@ type Settings struct {
 	EmailConfirmationRequired bool
 	MFAEnabled                bool
 	AnonymousSignInEnabled    bool
+	// PasswordMinLength lets a sign-up form tell the rule before the user submits.
+	PasswordMinLength int
 }
 
 // Settings returns the public settings of the service.
@@ -146,5 +148,11 @@ func (service *Service) Settings() Settings {
 		EmailConfirmationRequired: service.dependencies.EmailConfirmationRequired,
 		MFAEnabled:                service.MFAEnabled(),
 		AnonymousSignInEnabled:    service.dependencies.AnonymousSignInEnabled,
+		PasswordMinLength:         service.passwordMinLength(),
 	}
+}
+
+// passwordMinLength is the fewest characters a password may have; NewService has checked it.
+func (service *Service) passwordMinLength() int {
+	return service.dependencies.PasswordMinLength
 }

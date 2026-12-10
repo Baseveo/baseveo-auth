@@ -274,7 +274,7 @@ func (service *Service) changePassword(ctx context.Context, userID, sessionID, n
 	if err != nil {
 		return err
 	}
-	if err := checkPasswordStrength(newPassword, current.Email); err != nil {
+	if err := checkPasswordStrength(newPassword, current.Email, service.passwordMinLength()); err != nil {
 		return err
 	}
 	passwordHash, err := service.dependencies.PasswordHasher.Hash(newPassword)

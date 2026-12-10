@@ -102,7 +102,7 @@ func TestSettingsArePublic(t *testing.T) {
 	recorder := client.send(http.MethodGet, "/settings", "", "")
 
 	assert.Equal(t, http.StatusOK, recorder.Code)
-	assert.JSONEq(t, `{"providers":["email"],"email_enabled":true,"email_confirmation_required":false,"mfa_enabled":false,"anonymous_sign_in_enabled":false}`, recorder.Body.String())
+	assert.JSONEq(t, `{"providers":["email"],"email_enabled":true,"email_confirmation_required":false,"mfa_enabled":false,"anonymous_sign_in_enabled":false,"password_min_length":15}`, recorder.Body.String())
 }
 
 func TestABannedUserIsToldSoAfterTheRightPassword(t *testing.T) {

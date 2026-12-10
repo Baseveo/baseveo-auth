@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/baseveo/baseveo-auth/internal/account"
 )
 
 // detailedError is the error format of decision 0016.
@@ -167,6 +169,46 @@ func TestWeakPasswordsSayWhichRuleTheyBreak(t *testing.T) {
 			assert.Equal(t, "password", body.Parameter)
 		})
 	}
+}
+
+func TestTheMinimumPasswordLengthIsConfigurable(t *testing.T) {
+	tests := []struct {
+		name           string
+		password       string
+		expectedStatus int
+		expectedReason string
+	}{
+		{name: "one character short", password: "tapir lak", expectedStatus: http.StatusUnprocessableEntity, expectedReason: "password_too_short"},
+		{name: "at the minimum", password: "tapir lake", expectedStatus: http.StatusCreated},
+		{name: "at the minimum but leaked", password: "1234567890", expectedStatus: http.StatusUnprocessableEntity, expectedReason: "password_too_common"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			client := newAPIClientFromFixture(t, newFixtureWith(t, emailOff, func(dependencies *account.Dependencies) {
+				dependencies.PasswordMinLength = 10
+			}))
+
+			recorder := client.send(http.MethodPost, "/signup", `{"email":"alice@example.com","password":"`+test.password+`"}`, "")
+
+			require.Equal(t, test.expectedStatus, recorder.Code, recorder.Body.String())
+			if test.expectedReason != "" {
+				body := decodeDetailedError(t, recorder)
+				assert.Equal(t, test.expectedReason, body.Reason)
+			}
+		})
+	}
+}
+
+func TestATooShortPasswordIsToldTheConfiguredMinimum(t *testing.T) {
+	client := newAPIClientFromFixture(t, newFixtureWith(t, emailOff, func(dependencies *account.Dependencies) {
+		dependencies.PasswordMinLength = 12
+	}))
+
+	recorder := client.send(http.MethodPost, "/signup", `{"email":"alice@example.com","password":"tapir lake"}`, "")
+
+	assert.Equal(t, http.StatusUnprocessableEntity, recorder.Code)
+	assert.Equal(t, "password too weak: use at least 12 characters", decodeDetailedError(t, recorder).Message)
 }
 
 // jsonZeroBytes writes the zero bytes of a generated password as a JSON-safe letter.

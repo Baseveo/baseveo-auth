@@ -10,8 +10,14 @@ import (
 )
 
 const (
-	// minimumPasswordLength follows NIST SP 800-63B for passwords that are the only factor.
-	minimumPasswordLength = 15
+	// DefaultPasswordMinLength follows NIST SP 800-63B for passwords that are the only factor.
+	DefaultPasswordMinLength = 15
+	// LowestPasswordMinLength is the floor of PASSWORD_MIN_LENGTH: NIST SP 800-63B's minimum for a
+	// password used with a second factor, and the shortest entries of the leaked password list.
+	LowestPasswordMinLength = 8
+	// HighestPasswordMinLength is the ceiling of PASSWORD_MIN_LENGTH: NIST SP 800-63B asks to
+	// accept passwords of at least 64 characters, so no deployment may require more.
+	HighestPasswordMinLength = 64
 	// minimumMailboxLength keeps a short mailbox name such as "al" from ruling out most passwords.
 	minimumMailboxLength = 4
 	// maximumPasswordBytes caps the work an attacker can force on the hasher with huge inputs.
@@ -37,13 +43,14 @@ func normalizeEmail(email string) (string, error) {
 	return strings.ToLower(trimmed), nil
 }
 
-// checkPasswordStrength refuses a password too short, too long, on the list of common passwords,
-// or containing the normalized email address of its user or the part before the @.
-func checkPasswordStrength(candidate, normalizedEmail string) error {
-	if utf8.RuneCountInString(candidate) < minimumPasswordLength {
+// checkPasswordStrength refuses a password shorter than minimumLength characters, too long, on the
+// list of common passwords, or containing the normalized email address of its user or the part
+// before the @.
+func checkPasswordStrength(candidate, normalizedEmail string, minimumLength int) error {
+	if utf8.RuneCountInString(candidate) < minimumLength {
 		return &ReasonError{
 			Kind: ErrWeakPassword, Reason: ReasonPasswordTooShort,
-			Message: fmt.Sprintf("%s: use at least %d characters", ErrWeakPassword, minimumPasswordLength),
+			Message: fmt.Sprintf("%s: use at least %d characters", ErrWeakPassword, minimumLength),
 		}
 	}
 	if len(candidate) > maximumPasswordBytes {

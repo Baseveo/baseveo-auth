@@ -17,6 +17,19 @@ const (
 	alicePassword = "correct horse battery staple"
 )
 
+func TestNewServiceRefusesAPasswordMinLengthOutOfRange(t *testing.T) {
+	for _, length := range []int{-1, 7, 65} {
+		dependencies := account.Dependencies{
+			PasswordHasher:    password.NewHasher(cheapHashing, rand.NewChaCha8([32]byte{1}), 1),
+			PasswordMinLength: length,
+		}
+
+		_, err := account.NewService(dependencies)
+
+		require.ErrorContains(t, err, "outside 8 to 64", "length %d", length)
+	}
+}
+
 func TestSignUpOpensASessionForTheNewUser(t *testing.T) {
 	fixture := newFixture(t)
 
