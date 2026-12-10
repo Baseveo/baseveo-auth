@@ -118,8 +118,11 @@ func run() error {
 		defer emails.Wait()
 		dependencies.Mailer = emails
 		dependencies.EmailConfirmationRequired = settings.Email.ConfirmationRequired
+		if !settings.Email.ConfirmationRequired {
+			slog.Warn("EMAIL_CONFIRMATION_REQUIRED is false: sign-up tells whether an address already has an account")
+		}
 	} else {
-		slog.Warn("SMTP_HOST is not set: email confirmation, password recovery and magic links are off")
+		slog.Warn("SMTP_HOST is not set: email confirmation, password recovery and magic links are off, and sign-up tells whether an address already has an account")
 	}
 	dependencies.SiteURL = settings.SiteURL
 	if settings.OAuth != nil {

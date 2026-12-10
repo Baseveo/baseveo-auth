@@ -183,6 +183,29 @@ func TestLoadReadsTheEmailSettings(t *testing.T) {
 	assert.True(t, settings.Email.ConfirmationRequired)
 }
 
+func TestLoadRequiresEmailConfirmationByDefaultWhenEmailsCanBeSent(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		expected bool
+	}{
+		{name: "unset", value: "", expected: true},
+		{name: "explicitly required", value: "true", expected: true},
+		{name: "explicitly not required", value: "false", expected: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			lookup := environment(withEmail(map[string]string{"EMAIL_CONFIRMATION_REQUIRED": test.value}))
+
+			settings, err := config.Load(lookup)
+
+			require.NoError(t, err)
+			require.NotNil(t, settings.Email)
+			assert.Equal(t, test.expected, settings.Email.ConfirmationRequired)
+		})
+	}
+}
+
 // withOAuth returns a valid configuration with the GitHub provider set, changed by overrides.
 func withOAuth(overrides map[string]string) map[string]string {
 	values := map[string]string{
