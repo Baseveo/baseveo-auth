@@ -16,6 +16,8 @@ Baseveo's Go authentication service: sign-up, password sign-in, sessions, JWT. A
 ## Structure
 
 - `internal/account`: use cases (`service.go`), email and password rules (`rules.go`), precise errors (`reasons.go`), HTTP API (`handler.go`, and `admin.go` for `/admin/users`, restricted to `service_role`), `Store` interface
+- `internal/emailtemplate`: subject and content of the emails, built-in templates in `defaults/`, replaced file by file by those of `EMAIL_TEMPLATES_DIR`; checked at startup
+- `internal/mail`: SMTP sending, in the background, of plain-text or text and HTML emails
 - `internal/suggest`: closest accepted value to a mistyped value, for error suggestions (copy of baseveo-rest's; to be extracted into baseveo-go when a third service needs it)
 - `internal/password`: Argon2id hashing in PHC format
 - `internal/accesstoken`: issuing and verifying access tokens with a hybrid ML-DSA-65 + Ed25519 signature (baseveo-go's `accesstoken` package), JWKS and the `generate-signing-key` subcommand

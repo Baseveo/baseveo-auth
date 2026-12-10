@@ -1,4 +1,4 @@
-// Package mail sends plain-text emails over SMTP, in the background so that a slow mail server
+// Package mail sends emails over SMTP, in plain text or in plain text and HTML, in the background so that a slow mail server
 // neither delays responses nor reveals through timing whether an account exists.
 package mail
 
@@ -12,10 +12,12 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
 	"net"
 	netmail "net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 	"sync"
 	"time"
@@ -24,11 +26,15 @@ import (
 // implicitTLSPort is the SMTP submission port where TLS starts with the connection (RFC 8314).
 const implicitTLSPort = "465"
 
-// Message is one plain-text email to one recipient.
+// Message is one email to one recipient.
 type Message struct {
 	To      string
 	Subject string
-	Body    string
+	// Body is the plain-text content.
+	Body string
+	// HTML is an HTML version of Body; when set, the email carries both and mail clients show
+	// the one they prefer.
+	HTML string
 }
 
 // SMTPSettings say how to reach the mail server and who emails come from.
@@ -143,7 +149,8 @@ func (sender *SMTPSender) tlsConfig() *tls.Config {
 	return &tls.Config{ServerName: sender.settings.Host, MinVersion: tls.VersionTLS13}
 }
 
-// compose builds the RFC 5322 message: headers, then the body in quoted-printable UTF-8.
+// compose builds the RFC 5322 message: headers, then the body in quoted-printable UTF-8, or a
+// multipart/alternative body with the text then the HTML when the message has HTML.
 func (sender *SMTPSender) compose(message Message) ([]byte, error) {
 	// A line break in a header value would let it add headers of its own.
 	if strings.ContainsAny(message.To+message.Subject, "\r\n") {
@@ -165,20 +172,59 @@ func (sender *SMTPSender) compose(message Message) ([]byte, error) {
 		"Date: " + sender.now().Format(time.RFC1123Z),
 		"Message-ID: <" + hex.EncodeToString(identifier) + "@" + domain + ">",
 		"MIME-Version: 1.0",
-		"Content-Type: text/plain; charset=utf-8",
-		"Content-Transfer-Encoding: quoted-printable",
 	}
+	if message.HTML == "" {
+		headers = append(headers, "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: quoted-printable")
+		content.WriteString(strings.Join(headers, "\r\n"))
+		content.WriteString("\r\n\r\n")
+		if err := writeQuotedPrintable(&content, message.Body); err != nil {
+			return nil, err
+		}
+		return content.Bytes(), nil
+	}
+
+	parts := multipart.NewWriter(&content)
+	// Quoted-printable writes every "=" as "=3D", so "=_" never appears in an encoded part: the
+	// boundary cannot be mistaken for content.
+	if err := parts.SetBoundary("=_" + hex.EncodeToString(identifier)); err != nil {
+		return nil, fmt.Errorf("set MIME boundary: %w", err)
+	}
+	headers = append(headers, "Content-Type: multipart/alternative; boundary=\""+parts.Boundary()+"\"")
 	content.WriteString(strings.Join(headers, "\r\n"))
 	content.WriteString("\r\n\r\n")
-
-	body := quotedprintable.NewWriter(&content)
-	if _, err := body.Write([]byte(strings.ReplaceAll(message.Body, "\n", "\r\n"))); err != nil {
-		return nil, fmt.Errorf("encode body: %w", err)
+	// Mail clients show the last alternative they can display: the text comes first.
+	for _, part := range []struct{ contentType, body string }{
+		{"text/plain; charset=utf-8", message.Body},
+		{"text/html; charset=utf-8", message.HTML},
+	} {
+		writer, err := parts.CreatePart(textproto.MIMEHeader{
+			"Content-Type":              {part.contentType},
+			"Content-Transfer-Encoding": {"quoted-printable"},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("start MIME part: %w", err)
+		}
+		if err := writeQuotedPrintable(writer, part.body); err != nil {
+			return nil, err
+		}
 	}
-	if err := body.Close(); err != nil {
-		return nil, fmt.Errorf("encode body: %w", err)
+	if err := parts.Close(); err != nil {
+		return nil, fmt.Errorf("end MIME parts: %w", err)
 	}
 	return content.Bytes(), nil
+}
+
+// writeQuotedPrintable writes text in quoted-printable, with CRLF line endings.
+func writeQuotedPrintable(destination io.Writer, text string) error {
+	body := quotedprintable.NewWriter(destination)
+	normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n")
+	if _, err := body.Write([]byte(normalized)); err != nil {
+		return fmt.Errorf("encode body: %w", err)
+	}
+	if err := body.Close(); err != nil {
+		return fmt.Errorf("encode body: %w", err)
+	}
+	return nil
 }
 
 // Sender is what Background hands messages to.

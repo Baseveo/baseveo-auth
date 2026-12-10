@@ -148,6 +148,38 @@ Without mandatory confirmation, either because SMTP is not configured or because
 
 Emails are sent in the background, after the response: a sending failure shows up in the service's logs, not in the response.
 
+### Email templates
+
+Emails are in plain text and in English by default. To change them, point `EMAIL_TEMPLATES_DIR` at a directory holding, for each email to change, up to three files:
+
+- `<kind>.subject.txt`: the subject, on one line;
+- `<kind>.txt`: the plain-text content;
+- `<kind>.html`: optional, an HTML version, sent along with the text (`multipart/alternative`); it requires `<kind>.txt`, which mail clients that do not show HTML display instead.
+
+`<kind>` is `confirmation` (sign-up), `recovery` (`POST /recover`), `magic_link` (`POST /otp`), `email_change` (sent to the new address), `invite` (`POST /invite`) or `email_change_notice` (sent to the current address during an email change, without a link). A missing file keeps the built-in one, which [`internal/emailtemplate/defaults`](internal/emailtemplate/defaults) holds and which can be copied as a starting point.
+
+Files are Go templates ([`text/template`](https://pkg.go.dev/text/template) for the subject and text, [`html/template`](https://pkg.go.dev/html/template) for HTML, which escapes what it inserts). They can show:
+
+| Value | Content |
+| --- | --- |
+| `{{.Link}}` | Link that opens `SITE_URL` with the token; empty in `email_change_notice` |
+| `{{.Code}}` | 6-digit code; empty in `email_change_notice` |
+| `{{.Email}}` | Address of the account; for `email_change`, the current address (empty for an anonymous user) |
+| `{{.NewEmail}}` | Requested address, in `email_change` and `email_change_notice` |
+| `{{.SiteURL}}` | `SITE_URL` |
+
+The service checks the templates at startup and refuses to start on an unknown file name, a syntax error, an unknown value, an empty subject or one on several lines, or an email with a link whose text shows neither `{{.Link}}` nor `{{.Code}}`. Names starting with a dot are ignored. `user_metadata` is not available: a stranger could otherwise write the text of an email sent to someone else's address.
+
+With Docker Compose, mount the directory read-only into the container and set the variable:
+
+```yaml
+  auth:
+    environment:
+      EMAIL_TEMPLATES_DIR: /etc/baseveo/email-templates
+    volumes:
+      - ./email-templates:/etc/baseveo/email-templates:ro
+```
+
 ## OAuth
 
 Sign-in with Google, GitHub, Apple, Microsoft or any OpenID Connect provider, using "authorization code" with PKCE and only that: no token goes through a URL.
@@ -225,6 +257,7 @@ On first sign-in, an existing account with the same address receives the provide
 | `OAUTH_<NAME>_CLIENT_ID`, `OAUTH_<NAME>_CLIENT_SECRET` | required for each OpenID Connect provider | Baseveo's client at the provider |
 | `OAUTH_<NAME>_SCOPES` | `email` | Scopes requested besides `openid`, separated by commas or spaces |
 | `EMAIL_CONFIRMATION_REQUIRED` | `true` with `SMTP_HOST`, `false` without | `true` refuses sign-in until the address is confirmed, and keeps sign-up from revealing accounts; requires `SMTP_HOST`. `false` opens a session at sign-up but answers 409 `email_taken` to a registered address |
+| `EMAIL_TEMPLATES_DIR` | empty: built-in templates | Directory of email templates, see "Email templates"; requires `SMTP_HOST` |
 | `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
 | `ANONYMOUS_SIGN_IN_ENABLED` | `false` | `true` opens `POST /anonymous` |
 | `PORT` | `8001` | Listening port |
@@ -264,7 +297,7 @@ docker stop baseveo-auth-test-db
 - Second factor: WebAuthn and passkeys, recovery codes, SMS; rotation of `MFA_ENCRYPTION_KEY`.
 - Anonymous sign-in: conversion through the 6-digit code (only the link works, since there is no current address to give), linking an OAuth identity, CAPTCHA.
 - OAuth: GitLab, Discord and other providers (#27), Sign in with Apple from native apps (#11), `private_key_jwt` client authentication, list of identities in `GET /user`.
-- `redirect_to` in links sent by email, customizable email templates, cleanup of expired tokens and never-confirmed accounts.
+- `redirect_to` in links sent by email, cleanup of expired tokens and never-confirmed accounts.
 
 ## License
 

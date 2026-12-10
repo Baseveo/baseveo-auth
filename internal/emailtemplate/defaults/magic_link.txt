@@ -1,0 +1,7 @@
+To sign in, open this link:
+
+{{.Link}}
+
+Or enter this code: {{.Code}}
+
+The link and the code work once and expire in 1 hour. If you did not ask to sign in, ignore this email.

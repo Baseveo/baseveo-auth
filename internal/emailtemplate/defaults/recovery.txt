@@ -1,0 +1,7 @@
+Someone asked to reset the password of your account. To choose a new password, open this link:
+
+{{.Link}}
+
+Or enter this code: {{.Code}}
+
+The link and the code work once and expire in 1 hour. If you did not ask for it, ignore this email: your password stays the same.

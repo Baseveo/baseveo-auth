@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
+	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
 	"github.com/baseveo/baseveo-auth/internal/mail"
 )
 
@@ -50,6 +51,8 @@ type Dependencies struct {
 	Mailer Mailer
 	// SiteURL is the application page that email links open; required with a Mailer.
 	SiteURL *url.URL
+	// EmailTemplates give the subject and content of emails; nil means the built-in ones.
+	EmailTemplates *emailtemplate.Set
 	// EmailConfirmationRequired keeps users without a confirmed address from signing in.
 	// It needs a Mailer.
 	EmailConfirmationRequired bool
@@ -89,6 +92,9 @@ func NewService(dependencies Dependencies) (*Service, error) {
 	decoyPasswordHash, err := dependencies.PasswordHasher.Hash("decoy password for unknown emails")
 	if err != nil {
 		return nil, fmt.Errorf("hash decoy password: %w", err)
+	}
+	if dependencies.EmailTemplates == nil {
+		dependencies.EmailTemplates = emailtemplate.Default()
 	}
 	return &Service{dependencies: dependencies, decoyPasswordHash: decoyPasswordHash}, nil
 }
