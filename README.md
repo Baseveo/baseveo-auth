@@ -323,9 +323,10 @@ docker stop baseveo-auth-test-db
 
 ## Not done yet
 
-- Second factor: WebAuthn and passkeys, recovery codes, SMS; rotation of `MFA_ENCRYPTION_KEY`.
-- Anonymous sign-in: conversion through the 6-digit code (only the link works, since there is no current address to give), linking an OAuth identity, CAPTCHA.
-- OAuth: GitLab, Discord and other providers (#27), Sign in with Apple from native apps (#11), `private_key_jwt` client authentication, list of identities in `GET /user`.
+- Second factor: WebAuthn and passkeys (#4), SMS (#7); rotation of `MFA_ENCRYPTION_KEY` (#6).
+- Anonymous sign-in: conversion through the 6-digit code (#3; only the link works, since there is no current address to give), linking an OAuth identity (#12), CAPTCHA (#19).
+- OAuth: GitLab, Discord and other providers (#27), Sign in with Apple from native apps (#11), `private_key_jwt` client authentication, list of identities in `GET /user` (#12).
+- After 1.0: audit log (#20); SAML SSO, SCIM and Baseveo as an OAuth server (#22); custom access token (#13); delegated email sending (#14) and password check (#15); leaked password list and address rules made configurable (#28).
 
 ## License
 
