@@ -73,6 +73,94 @@ func TestOAuthReturnsTheCodeToAnAdditionalRedirectOrigin(t *testing.T) {
 	assert.Contains(t, applicationURL, "http://localhost:3000/after-sign-in?code=")
 }
 
+func TestOAuthReturnsTheCodeToANativeApplication(t *testing.T) {
+	tests := []struct {
+		name        string
+		redirectTo  string
+		expectedURL string
+	}{
+		{name: "the allowed address", redirectTo: "myapp://auth/callback", expectedURL: "myapp://auth/callback?code="},
+		{name: "below the allowed address, with a query", redirectTo: "myapp://auth/callback/done?next=%2Fhome", expectedURL: "myapp://auth/callback/done?code="},
+		{name: "scheme in capitals", redirectTo: "MyApp://auth/callback", expectedURL: "myapp://auth/callback?code="},
+		{name: "reverse domain scheme", redirectTo: "com.example.app:/oauth", expectedURL: "com.example.app:/oauth?code="},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, _ := newFixtureWithOAuth(t)
+			providerURL, err := fixture.service.StartOAuth(t.Context(), account.OAuthStart{
+				Provider: "github", RedirectTo: test.redirectTo, CodeChallenge: testCodeChallenge, CodeChallengeMethod: "S256",
+			})
+			require.NoError(t, err)
+			parsed, err := url.Parse(providerURL)
+			require.NoError(t, err)
+
+			applicationURL, err := fixture.service.FinishOAuth(t.Context(), account.OAuthCallback{State: parsed.Query().Get("state"), Code: "provider-code"})
+
+			require.NoError(t, err)
+			assert.True(t, strings.HasPrefix(applicationURL, test.expectedURL), applicationURL)
+		})
+	}
+}
+
+func TestOAuthRefusesNativeAddressesOutsideTheAllowedOnes(t *testing.T) {
+	tests := []string{
+		"otherapp://auth/callback",
+		"myapp://other/callback",
+		"myapp://auth/other",
+		"myapp:auth/callback",
+		"myapp://user@auth/callback",
+		"com.example.app:/other",
+		"com.example.other:/oauth",
+		"javascript://auth/callback",
+	}
+
+	for _, redirectTo := range tests {
+		t.Run(redirectTo, func(t *testing.T) {
+			fixture, _ := newFixtureWithOAuth(t)
+
+			_, err := fixture.service.StartOAuth(t.Context(), account.OAuthStart{
+				Provider: "github", RedirectTo: redirectTo, CodeChallenge: testCodeChallenge, CodeChallengeMethod: "S256",
+			})
+
+			require.ErrorIs(t, err, account.ErrRedirectNotAllowed)
+		})
+	}
+}
+
+func TestOAuthErrorsAlsoGoBackToTheNativeApplication(t *testing.T) {
+	fixture, provider := newFixtureWithOAuth(t)
+	provider.err = errors.New("provider down")
+	providerURL, err := fixture.service.StartOAuth(t.Context(), account.OAuthStart{
+		Provider: "github", RedirectTo: mobileAppCallback, CodeChallenge: testCodeChallenge, CodeChallengeMethod: "S256",
+	})
+	require.NoError(t, err)
+	parsed, err := url.Parse(providerURL)
+	require.NoError(t, err)
+
+	_, err = fixture.service.FinishOAuth(t.Context(), account.OAuthCallback{State: parsed.Query().Get("state"), Code: "provider-code"})
+
+	var oauthError *account.OAuthError
+	require.ErrorAs(t, err, &oauthError)
+	assert.Equal(t, "myapp://auth/callback?error=server_error", oauthError.RedirectURL)
+}
+
+func TestCallbackEndpointRedirectsToANativeApplication(t *testing.T) {
+	fixture, _ := newFixtureWithOAuth(t)
+	client := newAPIClientFromFixture(t, fixture)
+	providerURL, err := fixture.service.StartOAuth(t.Context(), account.OAuthStart{
+		Provider: "github", RedirectTo: mobileAppCallback, CodeChallenge: testCodeChallenge, CodeChallengeMethod: "S256",
+	})
+	require.NoError(t, err)
+	parsed, err := url.Parse(providerURL)
+	require.NoError(t, err)
+
+	recorder := client.send(http.MethodGet, "/callback?code=provider-code&state="+parsed.Query().Get("state"), "", "")
+
+	assert.Equal(t, http.StatusFound, recorder.Code)
+	assert.True(t, strings.HasPrefix(recorder.Header().Get("Location"), "myapp://auth/callback?code="), recorder.Header().Get("Location"))
+}
+
 func TestFinishOAuthSendsTheProviderOurOwnVerifierAndCallback(t *testing.T) {
 	fixture, provider := newFixtureWithOAuth(t)
 

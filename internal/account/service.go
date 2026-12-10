@@ -58,7 +58,8 @@ type Dependencies struct {
 	OAuthProviders map[string]OAuthProvider
 	// PublicURL is the gateway's public address, where providers send the browser back.
 	PublicURL *url.URL
-	// AdditionalRedirectURLs are origins besides SiteURL's that OAuth may redirect to.
+	// AdditionalRedirectURLs are web origins besides SiteURL's, and application addresses
+	// (myapp://callback), that OAuth may redirect to.
 	AdditionalRedirectURLs []*url.URL
 	// FactorKey encrypts TOTP secrets; nil turns second factors off (decision 0023).
 	FactorKey FactorKey

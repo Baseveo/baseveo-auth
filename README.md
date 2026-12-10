@@ -156,7 +156,15 @@ Sign-in with Google, GitHub, Apple, Microsoft or any OpenID Connect provider, us
 2. After signing in at the provider, the browser comes back to `redirect_to?code=…`.
 3. The application exchanges this code and its `code_verifier` for a session through `POST /auth/v1/token?grant_type=pkce`.
 
-`redirect_to` must have the origin of `SITE_URL` or of one of the `ADDITIONAL_REDIRECT_URLS`; if absent, it defaults to `SITE_URL`. The flow state lasts 10 minutes, the code 5 minutes; each can only be used once, and a wrong `code_verifier` burns the code.
+`redirect_to` must have the origin of `SITE_URL` or of one of the web addresses of `ADDITIONAL_REDIRECT_URLS`, or start with one of its application addresses; if absent, it defaults to `SITE_URL`. The flow state lasts 10 minutes, the code 5 minutes; each can only be used once, and a wrong `code_verifier` burns the code.
+
+### Mobile and desktop applications
+
+A native application gets the code back on its own scheme (RFC 8252): list its address in `ADDITIONAL_REDIRECT_URLS`, such as `myapp://auth/callback` or `com.example.app:/oauth` (the reverse domain form, which other applications are less likely to claim). It opens `/auth/v1/authorize?…&redirect_to=myapp://auth/callback` in the system browser (`ASWebAuthenticationSession`, Custom Tabs), receives `myapp://auth/callback?code=…`, and exchanges the code as above.
+
+- `redirect_to` must start with an allowed application address: `myapp://auth/callback` allows `myapp://auth/callback/done`, not `myapp://other`. `myapp://` alone allows the whole scheme.
+- Another application on the device can register the same scheme and receive the code. PKCE, which Baseveo requires, makes that code useless without the verifier, which stays in the application.
+- Schemes that a browser runs or hands to other software (`javascript`, `data`, `file`, `blob`, `intent`, `mailto`…) are refused at startup.
 
 ### OpenID Connect providers
 
@@ -205,7 +213,7 @@ On first sign-in, an existing account with the same address receives the provide
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | empty | SMTP credentials, only sent over an encrypted connection (or to localhost) |
 | `SMTP_SENDER` | required with `SMTP_HOST` | Sender, for example `Baseveo <no-reply@example.com>` |
 | `SITE_URL` | required with `SMTP_HOST` or an OAuth provider | Application page opened by links, and default return after OAuth, in http or https |
-| `ADDITIONAL_REDIRECT_URLS` | empty | Other origins OAuth can return to, comma-separated (for example `http://localhost:3000`) |
+| `ADDITIONAL_REDIRECT_URLS` | empty | Other addresses OAuth can return to, comma-separated: web origins (for example `http://localhost:3000`) and native application addresses (for example `myapp://auth/callback`) |
 | `PUBLIC_URL` | required with an OAuth provider | Public address of the gateway; register `PUBLIC_URL/auth/v1/callback` with each provider |
 | `OAUTH_GOOGLE_CLIENT_ID`, `OAUTH_GOOGLE_CLIENT_SECRET` | empty | Enables Google sign-in |
 | `OAUTH_GITHUB_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_SECRET` | empty | Enables GitHub sign-in |
@@ -255,7 +263,7 @@ docker stop baseveo-auth-test-db
 
 - Second factor: WebAuthn and passkeys, recovery codes, SMS; rotation of `MFA_ENCRYPTION_KEY`.
 - Anonymous sign-in: conversion through the 6-digit code (only the link works, since there is no current address to give), linking an OAuth identity, CAPTCHA.
-- OAuth: GitLab, Discord and other providers (#27), Sign in with Apple from native apps (#11), `private_key_jwt` client authentication, return to a mobile application scheme (`myapp://`), list of identities in `GET /user`.
+- OAuth: GitLab, Discord and other providers (#27), Sign in with Apple from native apps (#11), `private_key_jwt` client authentication, list of identities in `GET /user`.
 - `redirect_to` in links sent by email, customizable email templates, cleanup of expired tokens and never-confirmed accounts.
 
 ## License

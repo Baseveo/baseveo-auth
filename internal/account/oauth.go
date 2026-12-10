@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/oauth"
@@ -278,23 +279,38 @@ func (service *Service) findUser(ctx context.Context, userID string) (User, erro
 	return user, nil
 }
 
-// allowedRedirect returns redirectTo, or SITE_URL when it is empty, provided it has the origin
-// of SITE_URL or of an additional redirect URL. Anything else could hand codes to another site.
+// allowedRedirect returns redirectTo, or SITE_URL when it is empty, provided it matches SITE_URL
+// or an additional redirect URL. Anything else could hand codes to another site.
 func (service *Service) allowedRedirect(redirectTo string) (string, error) {
 	siteURL := service.dependencies.SiteURL
 	if redirectTo == "" {
 		return siteURL.String(), nil
 	}
 	target, err := url.Parse(redirectTo)
-	if err != nil || target.User != nil {
+	if err != nil || target.User != nil || target.Opaque != "" {
 		return "", ErrRedirectNotAllowed
 	}
 	for _, allowed := range append([]*url.URL{siteURL}, service.dependencies.AdditionalRedirectURLs...) {
-		if target.Scheme == allowed.Scheme && target.Host == allowed.Host {
+		if redirectMatches(target, allowed) {
 			return target.String(), nil
 		}
 	}
 	return "", ErrRedirectNotAllowed
+}
+
+// redirectMatches tells whether target may receive codes meant for allowed. A web address
+// matches by origin: scheme and host. An application scheme (myapp://, com.example.app:/)
+// matches when the target starts with the allowed address, compared without the query: the
+// operating system hands every address of the scheme to the application that registered it, and
+// the application's PKCE verifier keeps an intercepted code useless to another one.
+func redirectMatches(target, allowed *url.URL) bool {
+	if target.Scheme != allowed.Scheme {
+		return false
+	}
+	if allowed.Scheme == "http" || allowed.Scheme == "https" {
+		return target.Host == allowed.Host
+	}
+	return strings.HasPrefix(target.Host+target.EscapedPath(), allowed.Host+allowed.EscapedPath())
 }
 
 // callbackURL is where providers send the browser back, through the gateway.

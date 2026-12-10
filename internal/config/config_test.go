@@ -104,8 +104,13 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "OAuth client ID without secret", values: withOAuth(map[string]string{"OAUTH_GITHUB_CLIENT_SECRET": ""}), expectedProblem: "OAUTH_GITHUB_CLIENT_ID and OAUTH_GITHUB_CLIENT_SECRET must be set together"},
 		{name: "OAuth without public URL", values: withOAuth(map[string]string{"PUBLIC_URL": ""}), expectedProblem: "PUBLIC_URL must be the gateway's public http or https URL"},
 		{name: "OAuth without site URL", values: withOAuth(map[string]string{"SITE_URL": ""}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
-		{name: "relative additional redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "https://app.example.com, /mobile"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS must hold absolute http or https URLs"},
-		{name: "custom scheme redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "myapp://callback"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS must hold absolute http or https URLs"},
+		{name: "relative additional redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "https://app.example.com, /mobile"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS must hold absolute http or https URLs or application addresses such as myapp://callback, separated by commas: \"/mobile\" is neither"},
+		{name: "web redirect URL without host", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "https:///callback"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS: \"https:///callback\" has no host"},
+		{name: "javascript redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "javascript://alert(1)"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS: the javascript scheme cannot receive OAuth codes"},
+		{name: "data redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "data:text/html,hello"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS: the data scheme cannot receive OAuth codes"},
+		{name: "file redirect URL", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "FILE:///etc/passwd"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS: the file scheme cannot receive OAuth codes"},
+		{name: "opaque application address", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "myapp:callback"}), expectedProblem: "ADDITIONAL_REDIRECT_URLS: \"myapp:callback\" must be written myapp://… or myapp:/…"},
+		{name: "application address with credentials", values: withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "myapp://user@callback"}), expectedProblem: "is neither"},
 		{name: "OIDC provider without issuer", values: withOIDC(map[string]string{"OAUTH_ACME_ISSUER": ""}), expectedProblem: "OAUTH_ACME_ISSUER must be the provider's https issuer URL"},
 		{name: "OIDC issuer over http", values: withOIDC(map[string]string{"OAUTH_ACME_ISSUER": "http://idp.example.com"}), expectedProblem: "OAUTH_ACME_ISSUER must be the provider's https issuer URL"},
 		{name: "OIDC issuer with query", values: withOIDC(map[string]string{"OAUTH_ACME_ISSUER": "https://idp.example.com/?tenant=1"}), expectedProblem: "OAUTH_ACME_ISSUER must be the provider's https issuer URL"},
@@ -203,7 +208,7 @@ func TestLoadLeavesOAuthOffWithoutProviders(t *testing.T) {
 }
 
 func TestLoadReadsTheOAuthSettings(t *testing.T) {
-	lookup := environment(withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "http://localhost:3000"}))
+	lookup := environment(withOAuth(map[string]string{"ADDITIONAL_REDIRECT_URLS": "http://localhost:3000, myapp://auth/callback, com.example.app:/oauth"}))
 
 	settings, err := config.Load(lookup)
 
@@ -211,8 +216,10 @@ func TestLoadReadsTheOAuthSettings(t *testing.T) {
 	require.NotNil(t, settings.OAuth)
 	assert.Equal(t, "https://api.example.com", settings.OAuth.PublicURL.String())
 	assert.Equal(t, map[string]oauth.Credentials{"github": {ClientID: "client-id", ClientSecret: "client-secret"}}, settings.OAuth.Providers)
-	require.Len(t, settings.AdditionalRedirectURLs, 1)
+	require.Len(t, settings.AdditionalRedirectURLs, 3)
 	assert.Equal(t, "http://localhost:3000", settings.AdditionalRedirectURLs[0].String())
+	assert.Equal(t, "myapp://auth/callback", settings.AdditionalRedirectURLs[1].String())
+	assert.Equal(t, "com.example.app:/oauth", settings.AdditionalRedirectURLs[2].String())
 }
 
 // withOIDC returns a valid configuration with one generic OpenID Connect provider, acme, changed

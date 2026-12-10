@@ -21,6 +21,9 @@ const (
 	testCallbackURL      = "https://api.example.com/auth/v1/callback"
 	testCodeVerifier     = "the-application-code-verifier-of-at-least-43-characters"
 	localDevelopmentSite = "http://localhost:3000"
+	// mobileAppCallback and reverseDomainAppCallback are native application addresses (RFC 8252).
+	mobileAppCallback        = "myapp://auth/callback"
+	reverseDomainAppCallback = "com.example.app:/oauth"
 )
 
 // testCodeChallenge is the S256 challenge of testCodeVerifier.
@@ -70,10 +73,12 @@ func newFixtureWithOAuth(t *testing.T) (fixture, *fakeOAuthProvider) {
 	fixture := newFixtureWith(t, emailOn, func(dependencies *account.Dependencies) {
 		publicURL, err := url.Parse(testPublicURL)
 		require.NoError(t, err)
-		localSite, err := url.Parse(localDevelopmentSite)
-		require.NoError(t, err)
 		dependencies.PublicURL = publicURL
-		dependencies.AdditionalRedirectURLs = []*url.URL{localSite}
+		for _, address := range []string{localDevelopmentSite, mobileAppCallback, reverseDomainAppCallback} {
+			allowed, err := url.Parse(address)
+			require.NoError(t, err)
+			dependencies.AdditionalRedirectURLs = append(dependencies.AdditionalRedirectURLs, allowed)
+		}
 		dependencies.OAuthProviders = map[string]account.OAuthProvider{"github": provider}
 	})
 	return fixture, provider
