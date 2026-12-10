@@ -54,14 +54,15 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	require.NotNil(t, settings.SigningKey)
 	assert.Equal(t, validSigningKey, settings.SigningKey.Encode())
 	assert.Equal(t, config.Config{
-		Port:                 "8001",
-		DatabaseURL:          "postgres://localhost/baseveo",
-		SigningKey:           settings.SigningKey,
-		GatewaySecret:        validGatewaySecret,
-		JWTIssuer:            "baseveo-auth",
-		AccessTokenLifetime:  15 * time.Minute,
-		RefreshTokenLifetime: 30 * 24 * time.Hour,
-		PasswordMinLength:    15,
+		Port:                     "8001",
+		DatabaseURL:              "postgres://localhost/baseveo",
+		SigningKey:               settings.SigningKey,
+		GatewaySecret:            validGatewaySecret,
+		JWTIssuer:                "baseveo-auth",
+		AccessTokenLifetime:      15 * time.Minute,
+		RefreshTokenLifetime:     30 * 24 * time.Hour,
+		PasswordMinLength:        15,
+		UnconfirmedUserRetention: 7 * 24 * time.Hour,
 	}, settings)
 }
 
@@ -461,6 +462,47 @@ func TestLoadReportsUnusableEmailTemplates(t *testing.T) {
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), test.expectedProblem)
+		})
+	}
+}
+
+func TestLoadReadsTheUnconfirmedUserRetention(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		expected time.Duration
+	}{
+		{name: "unset", value: "", expected: 7 * 24 * time.Hour},
+		{name: "kept forever", value: "0", expected: 0},
+		{name: "lowest", value: "24h", expected: 24 * time.Hour},
+		{name: "longer", value: "720h", expected: 30 * 24 * time.Hour},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			lookup := environment(map[string]string{
+				"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret,
+				"UNCONFIRMED_USER_RETENTION": test.value,
+			})
+
+			settings, err := config.Load(lookup)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.expected, settings.UnconfirmedUserRetention)
+		})
+	}
+}
+
+func TestLoadRefusesAnUnconfirmedUserRetentionShorterThanALink(t *testing.T) {
+	for _, value := range []string{"23h", "-1h", "a week"} {
+		t.Run(value, func(t *testing.T) {
+			lookup := environment(map[string]string{
+				"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret,
+				"UNCONFIRMED_USER_RETENTION": value,
+			})
+
+			_, err := config.Load(lookup)
+
+			assert.ErrorContains(t, err, "UNCONFIRMED_USER_RETENTION must be 0")
 		})
 	}
 }

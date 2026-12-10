@@ -51,7 +51,17 @@ type Config struct {
 	AnonymousSignInEnabled bool
 	// PasswordMinLength is the fewest characters a password may have (decision 0025).
 	PasswordMinLength int
+	// UnconfirmedUserRetention is how long an account that never confirmed its address nor
+	// signed in is kept; zero keeps such accounts.
+	UnconfirmedUserRetention time.Duration
 }
+
+// DefaultUnconfirmedUserRetention is the default of UNCONFIRMED_USER_RETENTION, and
+// minimumUnconfirmedUserRetention its lowest value: the lifetime of the longest-lived email link.
+const (
+	DefaultUnconfirmedUserRetention = 7 * 24 * time.Hour
+	minimumUnconfirmedUserRetention = 24 * time.Hour
+)
 
 // EmailConfig holds the settings of the features that send email.
 type EmailConfig struct {
@@ -158,26 +168,32 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		problems = append(problems, fmt.Errorf("PASSWORD_MIN_LENGTH must be a number from %d to %d", account.LowestPasswordMinLength, account.HighestPasswordMinLength))
 	}
 
+	unconfirmedUserRetention, err := retention(lookup, "UNCONFIRMED_USER_RETENTION", DefaultUnconfirmedUserRetention, minimumUnconfirmedUserRetention)
+	if err != nil {
+		problems = append(problems, err)
+	}
+
 	if len(problems) > 0 {
 		return Config{}, errors.Join(problems...)
 	}
 
 	return Config{
-		Port:                   valueOr(lookup, "PORT", "8001"),
-		DatabaseURL:            databaseURL,
-		SigningKey:             signingKey,
-		OtherPublicKeys:        otherPublicKeys,
-		GatewaySecret:          gatewaySecret,
-		JWTIssuer:              valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
-		AccessTokenLifetime:    accessTokenLifetime,
-		RefreshTokenLifetime:   refreshTokenLifetime,
-		SiteURL:                siteURL,
-		AdditionalRedirectURLs: additionalRedirectURLs,
-		Email:                  email,
-		OAuth:                  oauthSettings,
-		MFAKey:                 mfaKey,
-		AnonymousSignInEnabled: anonymousSignInEnabled,
-		PasswordMinLength:      passwordMinLength,
+		Port:                     valueOr(lookup, "PORT", "8001"),
+		DatabaseURL:              databaseURL,
+		SigningKey:               signingKey,
+		OtherPublicKeys:          otherPublicKeys,
+		GatewaySecret:            gatewaySecret,
+		JWTIssuer:                valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
+		AccessTokenLifetime:      accessTokenLifetime,
+		RefreshTokenLifetime:     refreshTokenLifetime,
+		SiteURL:                  siteURL,
+		AdditionalRedirectURLs:   additionalRedirectURLs,
+		Email:                    email,
+		OAuth:                    oauthSettings,
+		MFAKey:                   mfaKey,
+		AnonymousSignInEnabled:   anonymousSignInEnabled,
+		PasswordMinLength:        passwordMinLength,
+		UnconfirmedUserRetention: unconfirmedUserRetention,
 	}, nil
 }
 
@@ -438,6 +454,19 @@ func durationOr(lookup func(string) (string, bool), name string, fallback time.D
 	}
 	if duration <= 0 {
 		return 0, fmt.Errorf("%s must be positive", name)
+	}
+	return duration, nil
+}
+
+// retention reads a duration that is either 0, to keep rows forever, or at least minimum.
+func retention(lookup func(string) (string, bool), name string, fallback, minimum time.Duration) (time.Duration, error) {
+	value := valueOr(lookup, name, "")
+	if value == "" {
+		return fallback, nil
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil || (duration != 0 && duration < minimum) {
+		return 0, fmt.Errorf("%s must be 0, to keep the accounts, or a duration of at least %s", name, minimum)
 	}
 	return duration, nil
 }

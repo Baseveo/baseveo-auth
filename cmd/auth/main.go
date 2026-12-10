@@ -17,6 +17,7 @@ import (
 
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
 	"github.com/baseveo/baseveo-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/cleanup"
 	"github.com/baseveo/baseveo-auth/internal/config"
 	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/health"
@@ -101,8 +102,9 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("create access token issuer: %w", err)
 	}
+	store := postgres.NewStore(pool)
 	dependencies := account.Dependencies{
-		Store:                  postgres.NewStore(pool),
+		Store:                  store,
 		PasswordHasher:         password.NewHasher(password.RecommendedParameters, rand.Reader, maximumConcurrentHashes),
 		AccessTokens:           accessTokens,
 		RefreshTokenLifetime:   settings.RefreshTokenLifetime,
@@ -161,6 +163,20 @@ func run() error {
 		Handler:           requestid.Middleware(router),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
+
+	// Expired tokens, ended sessions and never-confirmed accounts are deleted at startup, then
+	// every hour. The pool closes only once the cleanup has returned.
+	cleaner := cleanup.Cleaner{Store: store, Now: time.Now, UnconfirmedUserRetention: settings.UnconfirmedUserRetention}
+	cleanupContext, stopCleanup := context.WithCancel(signalContext)
+	cleanupDone := make(chan struct{})
+	go func() {
+		defer close(cleanupDone)
+		cleaner.Run(cleanupContext, cleanup.Interval)
+	}()
+	defer func() {
+		stopCleanup()
+		<-cleanupDone
+	}()
 
 	serverErrors := make(chan error, 1)
 	go func() {

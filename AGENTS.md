@@ -23,6 +23,7 @@ Baseveo's Go authentication service: sign-up, password sign-in, sessions, JWT. A
 - `internal/accesstoken`: issuing and verifying access tokens with a hybrid ML-DSA-65 + Ed25519 signature (baseveo-go's `accesstoken` package), JWKS and the `generate-signing-key` subcommand
 - `internal/oauth`: OAuth providers: Google and GitHub, and generic OpenID Connect providers configured by their issuer (`oidc.go`: discovery, ID token checks; `jwk.go`: provider keys), on which Apple (`apple.go`) and Microsoft (`microsoft.go`) are built through `oidcQuirks`
 - `internal/postgres`: `account.Store` implementation, SQL migrations embedded in `migrations/`, applied at startup
+- `internal/cleanup`: hourly deletion of expired tokens, ended sessions and never-confirmed accounts; the SQL is in `internal/postgres/cleanup.go`
 - `internal/config`: environment variables
 
 ## Conventions
