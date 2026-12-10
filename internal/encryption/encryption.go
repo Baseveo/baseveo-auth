@@ -5,6 +5,9 @@ package encryption
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -25,9 +28,14 @@ var (
 	ErrCannotOpen = errors.New("cannot open the sealed secret")
 )
 
-// Key seals and opens secrets.
+// digestKeyInfo derives the HMAC key of Digest from the key, so that the same bytes never serve
+// two algorithms.
+const digestKeyInfo = "baseveo-auth digest"
+
+// Key seals and opens secrets, and digests those that only need to be recognized.
 type Key struct {
-	aead cipher.AEAD
+	aead      cipher.AEAD
+	digestKey []byte
 }
 
 // GenerateKey draws a new key from random and encodes it for configuration.
@@ -53,7 +61,11 @@ func ParseKey(encoded string) (*Key, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create GCM: %w", err)
 	}
-	return &Key{aead: aead}, nil
+	digestKey, err := hkdf.Key(sha256.New, raw, nil, digestKeyInfo, sha256.Size)
+	if err != nil {
+		return nil, fmt.Errorf("derive digest key: %w", err)
+	}
+	return &Key{aead: aead, digestKey: digestKey}, nil
 }
 
 // Seal encrypts plaintext with a random nonce drawn from random. associatedData is not stored
@@ -79,4 +91,13 @@ func (key *Key) Open(sealed, associatedData []byte) ([]byte, error) {
 		return nil, ErrCannotOpen
 	}
 	return plaintext, nil
+}
+
+// Digest returns the HMAC-SHA256 of message under a key derived from the key. A secret that is
+// only compared, such as a recovery code, is stored as its digest: without the key, a leaked
+// database does not allow trying candidates offline.
+func (key *Key) Digest(message []byte) []byte {
+	mac := hmac.New(sha256.New, key.digestKey)
+	mac.Write(message)
+	return mac.Sum(nil)
 }

@@ -93,3 +93,17 @@ func TestGenerateKeyGivesAKeyParseKeyAccepts(t *testing.T) {
 
 	assert.NoError(t, err)
 }
+
+func TestDigestIsTheSameForTheSameMessageAndKey(t *testing.T) {
+	first, second := newKey(t, 1), newKey(t, 1)
+
+	assert.Equal(t, first.Digest([]byte("code")), second.Digest([]byte("code")))
+}
+
+func TestDigestDependsOnTheMessageAndTheKey(t *testing.T) {
+	digest := newKey(t, 1).Digest([]byte("code"))
+
+	assert.NotEqual(t, digest, newKey(t, 1).Digest([]byte("other")))
+	assert.NotEqual(t, digest, newKey(t, 2).Digest([]byte("code")))
+	assert.Len(t, digest, 32)
+}

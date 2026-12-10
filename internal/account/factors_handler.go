@@ -57,6 +57,9 @@ func (handler *Handler) registerFactors(router *http.ServeMux) {
 	router.HandleFunc("POST /factors/{id}/challenge", handler.challenge)
 	router.HandleFunc("POST /factors/{id}/verify", handler.verifyFactor)
 	router.HandleFunc("DELETE /factors/{id}", handler.unenrol)
+	router.HandleFunc("POST /recovery-codes", handler.generateRecoveryCodes)
+	router.HandleFunc("GET /recovery-codes", handler.describeRecoveryCodes)
+	router.HandleFunc("POST /recovery-codes/verify", handler.verifyRecoveryCode)
 }
 
 func newFactorResponse(factor Factor) factorResponse {

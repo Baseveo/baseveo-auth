@@ -29,6 +29,9 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `POST /factors/{id}/challenge` | `Authorization` header | 200 and `{"id", "expires_at"}` |
 | `POST /factors/{id}/verify` | `Authorization` header, `{"challenge_id", "code"}` | 200 and an `aal2` session |
 | `DELETE /factors/{id}` | `Authorization` header | 204 |
+| `POST /recovery-codes` | `Authorization` header | 200 and `{"codes"}`, 10 new codes that replace the previous ones; see "Recovery codes" |
+| `GET /recovery-codes` | `Authorization` header | 200 and `{"remaining", "created_at"}` |
+| `POST /recovery-codes/verify` | `Authorization` header, `{"code"}` | 200 and an `aal2` session |
 | `GET /settings` | `anon` key | 200 and `{"providers", "email_enabled", "email_confirmation_required", "mfa_enabled", "anonymous_sign_in_enabled", "password_min_length"}` |
 | `GET /admin/users?page=1&per_page=50&email=&anonymous=` | `service_role` key | 200 and `{"users", "total"}` |
 | `POST /admin/users` | `service_role` key, `{"email", "password"}` | 201 and the user, without a session |
@@ -71,7 +74,7 @@ A session is `{"access_token", "token_type": "bearer", "expires_in", "expires_at
 
 A user is `{"id", "email", "new_email", "created_at", "updated_at", "email_confirmed_at", "last_sign_in_at", "banned_until", "deleted_at", "user_metadata", "app_metadata", "is_anonymous", "factors"}`. Absent dates are `null`, as is `new_email` outside a pending email change, and `email` for an anonymous user. `factors` lists the second factors, from oldest to newest: `{"id", "friendly_name", "factor_type", "status", "created_at", "updated_at"}`.
 
-Besides identity and metadata, the access token carries `aal` (`aal1` or `aal2`), `amr` (`[{"method", "timestamp"}]`, the session's authentication methods: `password`, `otp`, `magiclink`, `oauth`, `anonymous`, `totp`) and `is_anonymous`. `last_sign_in_at` changes with each new session (password, link, code, OAuth), not on refresh.
+Besides identity and metadata, the access token carries `aal` (`aal1` or `aal2`), `amr` (`[{"method", "timestamp"}]`, the session's authentication methods: `password`, `otp`, `magiclink`, `oauth`, `anonymous`, `totp`, `recovery_code`) and `is_anonymous`. `last_sign_in_at` changes with each new session (password, link, code, OAuth), not on refresh.
 
 ## Profile
 
@@ -85,7 +88,7 @@ As soon as a user has a verified factor, `password` and `email` require an `aal2
 
 ## Second factor
 
-RFC 6238 TOTP codes (SHA-1, 6 digits, 30 seconds), those of authenticator apps. `MFA_ENCRYPTION_KEY` is required; without it, the `/factors` routes answer 503 `mfa_disabled`.
+RFC 6238 TOTP codes (SHA-1, 6 digits, 30 seconds), those of authenticator apps. `MFA_ENCRYPTION_KEY` is required; without it, the `/factors` and `/recovery-codes` routes answer 503 `mfa_disabled`.
 
 1. `POST /factors` creates an `unverified` factor and returns its secret, only once: as text (`secret`), as an `otpauth://` URI (`uri`) and as an SVG QR code to display in an `<img>` tag (`qr_code`). `issuer`, the name shown in the app, defaults to the host of `SITE_URL`.
 2. `POST /factors/{id}/challenge` opens a 5-minute challenge, tied to the request's session.
@@ -96,6 +99,16 @@ The codes of the previous and next steps are also accepted, but a code already a
 As soon as a factor is verified, enrolling another one or deleting one requires an `aal2` session (403 `insufficient_aal`). An administrator deletes the factor of a user who lost their device through `DELETE /admin/users/{id}/factors/{factor_id}`. An anonymous user cannot enroll a factor (403 `anonymous_user`).
 
 The secret is encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`, bound to the factor's ID: a copy of the database alone does not give away the second factors. Losing the key makes the factors unusable: they then have to be deleted through the administration route.
+
+### Recovery codes
+
+Recovery codes stand in for the second factor of a user who lost their device, without waiting for an administrator.
+
+1. `POST /recovery-codes` returns 10 codes such as `7k2mq-x9df4`, only once: the application shows them to the user, who keeps them somewhere safe. It needs a verified factor (422 `no_verified_factor` otherwise) and an `aal2` session, and replaces any previous codes.
+2. After a sign-in with their password, a user without their device sends one of them to `POST /recovery-codes/verify`, in place of a challenge and a TOTP code. A correct code raises the session to `aal2` (`amr` method `recovery_code`) and returns a new session, with which the user deletes the lost factor and enrolls a new one. A code works once; a wrong or used code gives 400 `mfa_verification_failed` with reason `invalid_code`.
+3. `GET /recovery-codes` returns how many codes remain unused and when they were created (`null` without codes), so that the application can suggest new ones when few remain.
+
+A code has 10 characters of Crockford's base32 (50 bits): hyphens, spaces and capitals are ignored, and `i`, `l` and `o` are read as `1`, `1` and `0`. Only an HMAC-SHA256 of each code, under a key derived from `MFA_ENCRYPTION_KEY` and bound to the user, is stored: a copy of the database alone does not give away the codes. Deleting a user's last verified factor, by the user or an administrator, deletes their codes.
 
 ## Anonymous sign-in
 
@@ -116,7 +129,7 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 | `error` | `reason` |
 | --- | --- |
 | `invalid_request` | `invalid_json`, `unknown_field`, `invalid_field_type`, `body_too_large` (status 413, over 1 MiB), `unknown_link_type`, `invalid_field_combination`, `invalid_code_challenge`, `invalid_integer`, `empty_update`, `metadata_too_large`, `reserved_metadata_key`, `unknown_scope`, `invalid_duration`, `invalid_boolean`, `unknown_factor_type`, `friendly_name_too_long` |
-| `mfa_verification_failed` | `unknown_challenge` (unknown challenge, or one from another factor or another session), `challenge_expired`, `challenge_used`, `too_many_attempts`, `invalid_code` (wrong code or one already accepted) |
+| `mfa_verification_failed` | `unknown_challenge` (unknown challenge, or one from another factor or another session), `challenge_expired`, `challenge_used`, `too_many_attempts`, `invalid_code` (wrong code or one already accepted, TOTP or recovery code) |
 | `rate_limited` | `email_sent_recently` (status 429) |
 | `invalid_grant` | `invalid_credentials` (unknown email or wrong password, without distinction), `unknown_refresh_token`, `refresh_token_expired`, `refresh_token_reused` (the session is then closed), `session_revoked`, `invalid_auth_code`, `code_verifier_mismatch`, `user_not_found` (account deleted between the OAuth code and its exchange) |
 | `invalid_link` | `unknown_link` (unknown link or one replaced by a more recent email), `link_used`, `link_expired`, `invalid_code` (wrong, expired or exhausted code, or unknown address, without distinction) |
@@ -126,7 +139,7 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 
 Password rules follow NIST SP 800-63B: length first, no composition rules. The minimum length is 15 characters by default, what NIST asks of a password that is the only factor; `PASSWORD_MIN_LENGTH` lowers it to 8 at least, NIST's minimum for a password used with a second factor, for applications that cannot impose 15 characters. The list of common passwords is embedded (`internal/password/common_passwords.txt.gz`, about 477,000 entries, decompressed on the first check): no password, nor any part of its hash, leaves the service. It comes from SecLists' "1 million" list (MIT license, see `common_passwords.LICENSE`), reduced to entries of 8 characters or more, in lowercase; the comparison ignores case.
 
-Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `forbidden`, `user_not_found` and `internal_error`.
+Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `no_verified_factor` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `forbidden`, `user_not_found` and `internal_error`.
 
 A reason is only precise if it reveals nothing about other accounts: a link, a refresh token or an authorization code are random secrets that only their holder can present, whereas an address and a six-digit code can be guessed.
 
@@ -262,7 +275,7 @@ On first sign-in, an existing account with the same address receives the provide
 | `OAUTH_<NAME>_SCOPES` | `email` | Scopes requested besides `openid`, separated by commas or spaces |
 | `EMAIL_CONFIRMATION_REQUIRED` | `true` with `SMTP_HOST`, `false` without | `true` refuses sign-in until the address is confirmed, and keeps sign-up from revealing accounts; requires `SMTP_HOST`. `false` opens a session at sign-up but answers 409 `email_taken` to a registered address |
 | `EMAIL_TEMPLATES_DIR` | empty: built-in templates | Directory of email templates, see "Email templates"; requires `SMTP_HOST` |
-| `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
+| `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets and keys the digests of recovery codes; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
 | `ANONYMOUS_SIGN_IN_ENABLED` | `false` | `true` opens `POST /anonymous` |
 | `PASSWORD_MIN_LENGTH` | `15` | Fewest characters a password may have, from 8 to 64. Below 15, NIST SP 800-63B expects a second factor; `GET /settings` returns the value so that sign-up forms can show it |
 | `PORT` | `8001` | Listening port |
