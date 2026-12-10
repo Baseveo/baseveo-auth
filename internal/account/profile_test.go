@@ -31,7 +31,7 @@ func pointerTo[T any](value T) *T { return &value }
 
 func TestUpdatingDataMergesItIntoTheUsersMetadata(t *testing.T) {
 	fixture := newFixture(t)
-	result, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, account.Metadata{"name": json.RawMessage(`"Alice"`), "lang": json.RawMessage(`"fr"`)})
+	result, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, account.Metadata{"name": json.RawMessage(`"Alice"`), "lang": json.RawMessage(`"fr"`)}, "")
 	require.NoError(t, err)
 	claims, err := fixture.accessTokens.Verify(result.Session.AccessToken)
 	require.NoError(t, err)

@@ -37,7 +37,7 @@ type Config struct {
 	// SiteURL is the application page that email links and OAuth sign-ins lead to; nil when unset.
 	SiteURL *url.URL
 	// AdditionalRedirectURLs are other web origins, and mobile or desktop application addresses
-	// (myapp://callback), that OAuth sign-ins may return to.
+	// (myapp://callback), that OAuth sign-ins may return to; email links may open the web ones.
 	AdditionalRedirectURLs []*url.URL
 	// Email is nil when SMTP_HOST is not set: the features that send email are then off.
 	Email *EmailConfig

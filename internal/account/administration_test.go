@@ -210,7 +210,7 @@ func TestAGeneratedEmailChangeLinkMovesTheAccount(t *testing.T) {
 func TestAnInvitationLetsTheUserInAndConfirmsTheAddress(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 
-	invited, err := fixture.service.Invite(t.Context(), bobEmail, account.Metadata{"team": json.RawMessage(`"ops"`)})
+	invited, err := fixture.service.Invite(t.Context(), bobEmail, account.Metadata{"team": json.RawMessage(`"ops"`)}, "")
 	require.NoError(t, err)
 	linkType, token := linkToken(t, fixture.mailer.messages()[0])
 	signedIn, verifyErr := fixture.service.Verify(t.Context(), account.PurposeInvite, token)
@@ -226,7 +226,7 @@ func TestInvitingARegisteredAddressIsRefused(t *testing.T) {
 	fixture := newFixtureWithEmail(t, emailOn)
 	signedInAlice(t, fixture)
 
-	_, err := fixture.service.Invite(t.Context(), aliceEmail, nil)
+	_, err := fixture.service.Invite(t.Context(), aliceEmail, nil, "")
 
 	require.ErrorIs(t, err, account.ErrEmailTaken)
 }

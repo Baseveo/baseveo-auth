@@ -42,6 +42,8 @@ type generateLinkRequest struct {
 	Password string   `json:"password"`
 	NewEmail string   `json:"new_email"`
 	Data     Metadata `json:"data"`
+	// RedirectTo is the page the link opens instead of SITE_URL.
+	RedirectTo string `json:"redirect_to"`
 }
 
 type generatedLinkResponse struct {
@@ -54,6 +56,8 @@ type generatedLinkResponse struct {
 type inviteRequest struct {
 	Email string   `json:"email"`
 	Data  Metadata `json:"data"`
+	// RedirectTo is the page the invitation link opens instead of SITE_URL.
+	RedirectTo string `json:"redirect_to"`
 }
 
 // liftBan is the ban_duration that lifts a ban.
@@ -257,7 +261,7 @@ func (handler *Handler) invite(writer http.ResponseWriter, request *http.Request
 		return
 	}
 
-	user, err := handler.service.Invite(request.Context(), body.Email, body.Data)
+	user, err := handler.service.Invite(request.Context(), body.Email, body.Data, body.RedirectTo)
 	switch {
 	case errors.Is(err, ErrEmailDisabled):
 		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())

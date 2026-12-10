@@ -10,17 +10,17 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 
 | Method and route | Body | Response |
 | --- | --- | --- |
-| `POST /signup` | `{"email", "password", "data"}`; `data`, optional, becomes `user_metadata` | 201 and a session; 202 `{"confirmation_sent": true}` if confirmation is mandatory (the default when SMTP is configured), even for an address already taken |
+| `POST /signup` | `{"email", "password", "data", "redirect_to"}`; `data`, optional, becomes `user_metadata`; `redirect_to`: see "Emails" | 201 and a session; 202 `{"confirmation_sent": true}` if confirmation is mandatory (the default when SMTP is configured), even for an address already taken |
 | `POST /token?grant_type=password` | `{"email", "password"}` | 200 and a session |
 | `POST /token?grant_type=refresh_token` | `{"refresh_token"}` | 200 and a new session |
 | `POST /token?grant_type=pkce` | `{"auth_code", "code_verifier"}` | 200 and a session, after an OAuth sign-in |
 | `GET /user` | `Authorization: Bearer <access_token>` header | 200 and the user |
-| `PUT /user` | `Authorization: Bearer <access_token>` header, `{"password", "email", "data"}`, at least one field | 200 and the user; see "Profile" |
+| `PUT /user` | `Authorization: Bearer <access_token>` header, `{"password", "email", "data", "redirect_to"}`, at least one of the first three | 200 and the user; see "Profile" |
 | `POST /logout?scope=local` | `Authorization: Bearer <access_token>` header; `scope` is `local` (default), `global` or `others` | 204 |
 | `POST /verify` | `{"type", "token"}` or `{"type", "email", "code"}`; `type` is `signup`, `recovery`, `magiclink`, `email_change` or `invite` | 200 and a session |
-| `POST /resend` | `{"email"}` | 202, whether or not an email is sent |
-| `POST /recover` | `{"email"}` | 202, whether or not an email is sent |
-| `POST /otp` | `{"email", "create_user", "data"}`; `create_user` is `true` by default, `data` becomes the `user_metadata` of a created account | 202, whether or not an email is sent |
+| `POST /resend` | `{"email", "redirect_to"}` | 202, whether or not an email is sent |
+| `POST /recover` | `{"email", "redirect_to"}` | 202, whether or not an email is sent |
+| `POST /otp` | `{"email", "create_user", "data", "redirect_to"}`; `create_user` is `true` by default, `data` becomes the `user_metadata` of a created account | 202, whether or not an email is sent |
 | `GET /authorize?provider&redirect_to&code_challenge&code_challenge_method=S256` | opened by the browser, without an API key | 302 to the provider |
 | `GET /callback` | opened by the provider, without an API key | 302 to `redirect_to?code=…` or `redirect_to?error=…` |
 | `POST /callback` | form posted by Apple, without an API key | 303 to `redirect_to?code=…` or `redirect_to?error=…` |
@@ -36,8 +36,8 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `PUT /admin/users/{id}` | `service_role` key, `{"email", "password", "email_confirm", "user_metadata", "app_metadata", "ban_duration"}` | 200 and the user |
 | `DELETE /admin/users/{id}?soft=false` | `service_role` key | 204 |
 | `DELETE /admin/users/{id}/factors/{factor_id}` | `service_role` key | 204; for a user who lost their device |
-| `POST /admin/generate_link` | `service_role` key, `{"type", "email", "password", "new_email", "data"}` | 200 and `{"action_link", "email_otp", "verification_type", "user"}`, without an email |
-| `POST /invite` | `service_role` key, `{"email", "data"}` | 201 and the user; an invitation link is sent |
+| `POST /admin/generate_link` | `service_role` key, `{"type", "email", "password", "new_email", "data", "redirect_to"}` | 200 and `{"action_link", "email_otp", "verification_type", "user"}`, without an email |
+| `POST /invite` | `service_role` key, `{"email", "data", "redirect_to"}` | 201 and the user; an invitation link is sent |
 | `GET /.well-known/jwks.json` | | 200 and `{"keys"}`, the accepted public keys; public cache of 5 minutes |
 | `GET /healthz` | | 200 |
 
@@ -136,6 +136,10 @@ When `SMTP_HOST` is set, sign-up sends a confirmation email, `POST /recover` a r
 
 Each email carries a link and a 6-digit code. The link opens `SITE_URL` with the `type` (`signup`, `recovery`, `magiclink`, `email_change` or `invite`) and `token` parameters; the application's page immediately calls `POST /verify` with these two values, removes the token from the URL and keeps the session it receives. The code is for when the link would open elsewhere, for example in a mobile application: it sends it to `POST /verify` with the type and the address. For a reset, the application then asks for the new password and sends it to `PUT /user`.
 
+Every request that sends or generates a link (`POST /signup`, `/resend`, `/recover`, `/otp`, `PUT /user` with `email`, `POST /invite`, `POST /admin/generate_link`) accepts an optional `redirect_to`: the link then opens this page instead of `SITE_URL`, with `type` and `token` added to its own query parameters. It follows the OAuth rule: the origin of `SITE_URL` or of one of the web addresses of `ADDITIONAL_REDIRECT_URLS`. Any other address answers 400 `invalid_redirect` (`parameter` `redirect_to`) before anything else, so the answer does not depend on which accounts exist.
+
+Unlike OAuth, email links only open web addresses: an application address (`myapp://…`) answers 400 `invalid_redirect` with reason `redirect_not_web`, even when it is listed. Any application can claim a scheme, and a link token has no PKCE verifier to keep it useless to the wrong one. A mobile application uses a universal link (iOS) or an app link (Android) instead: an https address on its domain, which the operating system only gives to the application that proves it owns the domain. List that origin in `ADDITIONAL_REDIRECT_URLS`.
+
 The link and the code of the same email can only be used once between them; they expire after 24 h (confirmation, email change, invitation) or 1 h (reset, sign-in), and requesting new ones invalidates the previous ones. A code stops working after 5 wrong attempts. An account receives at most one email per minute and per purpose. Using a link or a code confirms the address.
 
 `POST /otp` creates an account without a password for an unknown address, unless `"create_user": false`. A password sign-in to such an account fails like a wrong password; the user can choose one through `PUT /user`.
@@ -162,7 +166,7 @@ Files are Go templates ([`text/template`](https://pkg.go.dev/text/template) for 
 
 | Value | Content |
 | --- | --- |
-| `{{.Link}}` | Link that opens `SITE_URL` with the token; empty in `email_change_notice` |
+| `{{.Link}}` | Link that opens `SITE_URL`, or the request's `redirect_to`, with the token; empty in `email_change_notice` |
 | `{{.Code}}` | 6-digit code; empty in `email_change_notice` |
 | `{{.Email}}` | Address of the account; for `email_change`, the current address (empty for an anonymous user) |
 | `{{.NewEmail}}` | Requested address, in `email_change` and `email_change_notice` |
@@ -245,7 +249,7 @@ On first sign-in, an existing account with the same address receives the provide
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | empty | SMTP credentials, only sent over an encrypted connection (or to localhost) |
 | `SMTP_SENDER` | required with `SMTP_HOST` | Sender, for example `Baseveo <no-reply@example.com>` |
 | `SITE_URL` | required with `SMTP_HOST` or an OAuth provider | Application page opened by links, and default return after OAuth, in http or https |
-| `ADDITIONAL_REDIRECT_URLS` | empty | Other addresses OAuth can return to, comma-separated: web origins (for example `http://localhost:3000`) and native application addresses (for example `myapp://auth/callback`) |
+| `ADDITIONAL_REDIRECT_URLS` | empty | Other addresses OAuth can return to, comma-separated: web origins (for example `http://localhost:3000`), which email links can also open, and native application addresses (for example `myapp://auth/callback`) |
 | `PUBLIC_URL` | required with an OAuth provider | Public address of the gateway; register `PUBLIC_URL/auth/v1/callback` with each provider |
 | `OAUTH_GOOGLE_CLIENT_ID`, `OAUTH_GOOGLE_CLIENT_SECRET` | empty | Enables Google sign-in |
 | `OAUTH_GITHUB_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_SECRET` | empty | Enables GitHub sign-in |
@@ -297,7 +301,7 @@ docker stop baseveo-auth-test-db
 - Second factor: WebAuthn and passkeys, recovery codes, SMS; rotation of `MFA_ENCRYPTION_KEY`.
 - Anonymous sign-in: conversion through the 6-digit code (only the link works, since there is no current address to give), linking an OAuth identity, CAPTCHA.
 - OAuth: GitLab, Discord and other providers (#27), Sign in with Apple from native apps (#11), `private_key_jwt` client authentication, list of identities in `GET /user`.
-- `redirect_to` in links sent by email, cleanup of expired tokens and never-confirmed accounts.
+- Cleanup of expired tokens and never-confirmed accounts.
 
 ## License
 

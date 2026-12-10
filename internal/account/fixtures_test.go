@@ -127,7 +127,7 @@ func newFixtureWith(t *testing.T, mode emailMode, configure func(*account.Depend
 // signUp signs up a user when confirmation is not required, so a session always comes back.
 func (fixture fixture) signUp(t *testing.T, email, password string) (account.SignedIn, error) {
 	t.Helper()
-	result, err := fixture.service.SignUp(t.Context(), email, password, nil)
+	result, err := fixture.service.SignUp(t.Context(), email, password, nil, "")
 	if err != nil {
 		return account.SignedIn{}, err
 	}

@@ -62,7 +62,7 @@ type Dependencies struct {
 	// PublicURL is the gateway's public address, where providers send the browser back.
 	PublicURL *url.URL
 	// AdditionalRedirectURLs are web origins besides SiteURL's, and application addresses
-	// (myapp://callback), that OAuth may redirect to.
+	// (myapp://callback), that OAuth may redirect to. Email links may open the web origins.
 	AdditionalRedirectURLs []*url.URL
 	// FactorKey encrypts TOTP secrets; nil turns second factors off (decision 0023).
 	FactorKey FactorKey
@@ -112,21 +112,26 @@ type SignUpResult struct {
 // one, so that sign-up does not reveal which accounts exist. The owner of an unconfirmed account
 // gets a fresh link; the owner of a confirmed one gets nothing.
 //
-// data becomes the user's user_metadata.
-func (service *Service) SignUp(ctx context.Context, email, password string, data Metadata) (SignUpResult, error) {
+// data becomes the user's user_metadata. redirectTo, when not empty, is the page the
+// confirmation link opens instead of SITE_URL (see emailRedirect).
+func (service *Service) SignUp(ctx context.Context, email, password string, data Metadata, redirectTo string) (SignUpResult, error) {
 	if err := data.checkSize("data"); err != nil {
+		return SignUpResult{}, err
+	}
+	page, err := service.emailRedirect(redirectTo)
+	if err != nil {
 		return SignUpResult{}, err
 	}
 	user, err := service.registerUser(ctx, email, password, time.Time{}, data)
 	if errors.Is(err, ErrEmailTaken) && service.dependencies.EmailConfirmationRequired {
-		return SignUpResult{}, service.resendToExistingUser(ctx, email)
+		return SignUpResult{}, service.resendToExistingUser(ctx, email, page)
 	}
 	if err != nil {
 		return SignUpResult{}, err
 	}
 
 	if service.dependencies.Mailer != nil {
-		if err := service.sendLink(ctx, user, PurposeEmailConfirmation); err != nil {
+		if err := service.sendLink(ctx, user, PurposeEmailConfirmation, page); err != nil {
 			return SignUpResult{}, err
 		}
 	}

@@ -290,12 +290,24 @@ func (service *Service) allowedRedirect(redirectTo string) (string, error) {
 	if err != nil || target.User != nil || target.Opaque != "" {
 		return "", ErrRedirectNotAllowed
 	}
-	for _, allowed := range append([]*url.URL{siteURL}, service.dependencies.AdditionalRedirectURLs...) {
+	if !service.redirectAllowed(target) {
+		return "", ErrRedirectNotAllowed
+	}
+	return target.String(), nil
+}
+
+// redirectAllowed tells whether target matches SITE_URL or an additional redirect URL.
+func (service *Service) redirectAllowed(target *url.URL) bool {
+	allowedURLs := service.dependencies.AdditionalRedirectURLs
+	if service.dependencies.SiteURL != nil {
+		allowedURLs = append([]*url.URL{service.dependencies.SiteURL}, allowedURLs...)
+	}
+	for _, allowed := range allowedURLs {
 		if redirectMatches(target, allowed) {
-			return target.String(), nil
+			return true
 		}
 	}
-	return "", ErrRedirectNotAllowed
+	return false
 }
 
 // redirectMatches tells whether target may receive codes meant for allowed. A web address

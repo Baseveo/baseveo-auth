@@ -30,7 +30,7 @@ func TestMergingMetadataLeavesTheCurrentObjectAsItWas(t *testing.T) {
 func TestSignUpDataBecomesTheUsersMetadataAndReachesTheToken(t *testing.T) {
 	fixture := newFixture(t)
 
-	result, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, account.Metadata{"name": json.RawMessage(`"Alice"`)})
+	result, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, account.Metadata{"name": json.RawMessage(`"Alice"`)}, "")
 
 	require.NoError(t, err)
 	assert.Equal(t, account.Metadata{"name": json.RawMessage(`"Alice"`)}, result.Session.User.UserMetadata)
@@ -44,7 +44,7 @@ func TestSignUpRefusesMetadataOverFourKibibytes(t *testing.T) {
 	fixture := newFixture(t)
 	oversized := account.Metadata{"bio": json.RawMessage(`"` + strings.Repeat("a", 4096) + `"`)}
 
-	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, oversized)
+	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, oversized, "")
 
 	var metadataError *account.MetadataError
 	require.ErrorAs(t, err, &metadataError)

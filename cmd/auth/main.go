@@ -126,9 +126,9 @@ func run() error {
 		slog.Warn("SMTP_HOST is not set: email confirmation, password recovery and magic links are off, and sign-up tells whether an address already has an account")
 	}
 	dependencies.SiteURL = settings.SiteURL
+	dependencies.AdditionalRedirectURLs = settings.AdditionalRedirectURLs
 	if settings.OAuth != nil {
 		dependencies.PublicURL = settings.OAuth.PublicURL
-		dependencies.AdditionalRedirectURLs = settings.AdditionalRedirectURLs
 		dependencies.OAuthProviders = oauthProviders(settings.OAuth)
 	}
 	service, err := account.NewService(dependencies)

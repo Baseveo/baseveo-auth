@@ -183,6 +183,8 @@ type LinkRequest struct {
 	NewEmail string
 	// Data is the user_metadata of the user signup and invite create.
 	Data Metadata
+	// RedirectTo, when not empty, is the page the link opens instead of SITE_URL.
+	RedirectTo string
 }
 
 // GeneratedLink is a link and its code, for the application to send by its own means.
@@ -208,6 +210,10 @@ func (service *Service) GenerateLink(ctx context.Context, request LinkRequest) (
 	if err := request.Data.checkSize("data"); err != nil {
 		return GeneratedLink{}, err
 	}
+	page, err := service.emailRedirect(request.RedirectTo)
+	if err != nil {
+		return GeneratedLink{}, err
+	}
 
 	user, address, err := service.linkTarget(ctx, purpose, request)
 	if err != nil {
@@ -217,7 +223,7 @@ func (service *Service) GenerateLink(ctx context.Context, request LinkRequest) (
 	if err != nil {
 		return GeneratedLink{}, err
 	}
-	return GeneratedLink{Link: service.linkURL(purpose, issued.Token), Code: issued.Code, Type: request.Type, User: user}, nil
+	return GeneratedLink{Link: service.linkURL(purpose, issued.Token, page), Code: issued.Code, Type: request.Type, User: user}, nil
 }
 
 // linkTarget finds or creates the user a generated link is for, and gives the address an
@@ -271,19 +277,24 @@ func (*NewEmailError) Unwrap() error { return ErrInvalidEmail }
 
 // Invite creates a user without a password and emails them an invitation link, whose use
 // confirms the address and opens a session. An address already registered gives ErrEmailTaken:
-// the caller is the application's server, not a stranger probing for accounts.
-func (service *Service) Invite(ctx context.Context, email string, data Metadata) (User, error) {
+// the caller is the application's server, not a stranger probing for accounts. redirectTo, when
+// not empty, is the page the link opens instead of SITE_URL.
+func (service *Service) Invite(ctx context.Context, email string, data Metadata, redirectTo string) (User, error) {
 	if service.dependencies.Mailer == nil {
 		return User{}, ErrEmailDisabled
 	}
 	if err := data.checkSize("data"); err != nil {
 		return User{}, err
 	}
+	page, err := service.emailRedirect(redirectTo)
+	if err != nil {
+		return User{}, err
+	}
 	user, err := service.createInvitedUser(ctx, email, data)
 	if err != nil {
 		return User{}, err
 	}
-	if err := service.sendLink(ctx, user, PurposeInvite); err != nil {
+	if err := service.sendLink(ctx, user, PurposeInvite, page); err != nil {
 		return User{}, err
 	}
 	return user, nil

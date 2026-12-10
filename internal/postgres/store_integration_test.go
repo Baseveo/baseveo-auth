@@ -178,7 +178,7 @@ func TestFullAccountFlowAgainstPostgres(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	signedUp, signUpErr := service.SignUp(t.Context(), "Bob@Example.com", "correct horse battery staple", nil)
+	signedUp, signUpErr := service.SignUp(t.Context(), "Bob@Example.com", "correct horse battery staple", nil, "")
 	signedIn, signInErr := service.SignInWithPassword(t.Context(), "bob@example.com", "correct horse battery staple")
 	refreshed, refreshErr := service.Refresh(t.Context(), signedIn.RefreshToken)
 	_, reuseErr := service.Refresh(t.Context(), signedIn.RefreshToken)
