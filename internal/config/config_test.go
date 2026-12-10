@@ -8,6 +8,8 @@ import (
 	"encoding/pem"
 	"maps"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/baseveo/baseveo-auth/internal/config"
+	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
 	"github.com/baseveo/baseveo-auth/internal/oauth"
 	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
@@ -387,4 +390,48 @@ func TestLoadReadsTheMFAKeyAndAnonymousSignIn(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, settings.MFAKey)
 	assert.True(t, settings.AnonymousSignInEnabled)
+}
+
+func TestLoadReadsTheEmailTemplates(t *testing.T) {
+	directory := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(directory, "confirmation.subject.txt"), []byte("Confirmez votre adresse\n"), 0o600))
+	lookup := environment(withEmail(map[string]string{"EMAIL_TEMPLATES_DIR": directory}))
+
+	settings, err := config.Load(lookup)
+
+	require.NoError(t, err)
+	require.NotNil(t, settings.Email)
+	email, err := settings.Email.Templates.Render(emailtemplate.Confirmation, emailtemplate.Data{Link: "https://app.example.com/?token=abc"})
+	require.NoError(t, err)
+	assert.Equal(t, "Confirmez votre adresse", email.Subject)
+}
+
+func TestLoadUsesTheBuiltInEmailTemplatesByDefault(t *testing.T) {
+	settings, err := config.Load(environment(withEmail(nil)))
+
+	require.NoError(t, err)
+	require.NotNil(t, settings.Email)
+	email, err := settings.Email.Templates.Render(emailtemplate.Confirmation, emailtemplate.Data{Link: "https://app.example.com/?token=abc"})
+	require.NoError(t, err)
+	assert.Equal(t, "Confirm your email address", email.Subject)
+}
+
+func TestLoadReportsUnusableEmailTemplates(t *testing.T) {
+	tests := []struct {
+		name            string
+		values          map[string]string
+		expectedProblem string
+	}{
+		{name: "missing directory", values: withEmail(map[string]string{"EMAIL_TEMPLATES_DIR": "/does/not/exist"}), expectedProblem: "EMAIL_TEMPLATES_DIR: list email templates"},
+		{name: "without SMTP", values: map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "EMAIL_TEMPLATES_DIR": "/templates"}, expectedProblem: "EMAIL_TEMPLATES_DIR needs SMTP_HOST"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := config.Load(environment(test.values))
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), test.expectedProblem)
+		})
+	}
 }

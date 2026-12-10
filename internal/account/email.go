@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"time"
 
+	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
 	"github.com/baseveo/baseveo-auth/internal/mail"
 )
 
@@ -325,7 +327,8 @@ func (service *Service) sendLink(ctx context.Context, user User, purpose Purpose
 	if err != nil {
 		return err
 	}
-	if err := service.dependencies.Mailer.Send(ctx, service.linkEmail(user.Email, purpose, issued)); err != nil {
+	data := emailtemplate.Data{Email: user.Email, Link: service.linkURL(purpose, issued.Token), Code: issued.Code}
+	if err := service.sendEmail(ctx, emailKind(purpose), user.Email, data); err != nil {
 		return fmt.Errorf("send link: %w", err)
 	}
 	return nil
@@ -408,49 +411,34 @@ func (service *Service) linkURL(purpose Purpose, token string) string {
 	return link.String()
 }
 
-func (service *Service) linkEmail(recipient string, purpose Purpose, issued issuedLink) mail.Message {
-	linkAndCode := service.linkURL(purpose, issued.Token) + "\n\nOr enter this code: " + issued.Code + "\n\n"
-
+// emailKind is the email that carries a link of this purpose.
+func emailKind(purpose Purpose) emailtemplate.Kind {
 	switch purpose {
 	case PurposePasswordRecovery:
-		return mail.Message{
-			To:      recipient,
-			Subject: "Reset your password",
-			Body: "Someone asked to reset the password of your account. To choose a new password, open this link:\n\n" +
-				linkAndCode + "The link and the code work once and expire in 1 hour. " +
-				"If you did not ask for it, ignore this email: your password stays the same.\n",
-		}
+		return emailtemplate.Recovery
 	case PurposeEmailChange:
-		return mail.Message{
-			To:      recipient,
-			Subject: "Confirm your new email address",
-			Body: "To make this address the one of your account, open this link:\n\n" +
-				linkAndCode + "The link and the code work once and expire in 24 hours. " +
-				"If you did not ask for this change, ignore this email.\n",
-		}
+		return emailtemplate.EmailChange
 	case PurposeInvite:
-		return mail.Message{
-			To:      recipient,
-			Subject: "You are invited",
-			Body: "You were invited to create an account. To accept, open this link:\n\n" +
-				linkAndCode + "The link and the code work once and expire in 24 hours. " +
-				"If you do not want an account, ignore this email.\n",
-		}
+		return emailtemplate.Invite
 	case PurposeMagicLink:
-		return mail.Message{
-			To:      recipient,
-			Subject: "Your sign-in link",
-			Body: "To sign in, open this link:\n\n" +
-				linkAndCode + "The link and the code work once and expire in 1 hour. " +
-				"If you did not ask to sign in, ignore this email.\n",
-		}
+		return emailtemplate.MagicLink
 	default:
-		return mail.Message{
-			To:      recipient,
-			Subject: "Confirm your email address",
-			Body: "To confirm your email address, open this link:\n\n" +
-				linkAndCode + "The link and the code work once and expire in 24 hours. " +
-				"If you did not create an account, ignore this email.\n",
-		}
+		return emailtemplate.Confirmation
 	}
+}
+
+// sendEmail renders the email of this kind and hands it to the mailer. Templates are checked at
+// startup, so rendering does not fail in practice; if it does, the failure is logged like a
+// delivery failure and not returned, so that the response stays the same whether or not an email
+// was due, as it does when delivery fails.
+func (service *Service) sendEmail(ctx context.Context, kind emailtemplate.Kind, recipient string, data emailtemplate.Data) error {
+	if service.dependencies.SiteURL != nil {
+		data.SiteURL = service.dependencies.SiteURL.String()
+	}
+	email, err := service.dependencies.EmailTemplates.Render(kind, data)
+	if err != nil {
+		slog.ErrorContext(ctx, "email not sent", "kind", kind, "error", err)
+		return nil
+	}
+	return service.dependencies.Mailer.Send(ctx, mail.Message{To: recipient, Subject: email.Subject, Body: email.Text, HTML: email.HTML})
 }

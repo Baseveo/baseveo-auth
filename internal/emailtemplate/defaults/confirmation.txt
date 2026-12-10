@@ -1,0 +1,7 @@
+To confirm your email address, open this link:
+
+{{.Link}}
+
+Or enter this code: {{.Code}}
+
+The link and the code work once and expire in 24 hours. If you did not create an account, ignore this email.

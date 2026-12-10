@@ -65,3 +65,45 @@ func TestComposeRefusesLineBreaksInHeaders(t *testing.T) {
 		})
 	}
 }
+
+func TestComposeSendsTheTextAndTheHTMLAsAlternatives(t *testing.T) {
+	sender := newTestSender(t)
+
+	content, err := sender.compose(Message{
+		To:      "alice@example.com",
+		Subject: "Confirm your email address",
+		Body:    "Open this link:\nhttps://app.example.com/?token=abc\n",
+		HTML:    "<a href=\"https://app.example.com/?token=abc\">Confirm</a>\n",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "From: \"Baseveo\" <no-reply@example.com>\r\n"+
+		"To: alice@example.com\r\n"+
+		"Subject: Confirm your email address\r\n"+
+		"Date: Sun, 06 Dec 2026 10:00:00 +0000\r\n"+
+		"Message-ID: <00000000000000000000000000000000@example.com>\r\n"+
+		"MIME-Version: 1.0\r\n"+
+		"Content-Type: multipart/alternative; boundary=\"=_00000000000000000000000000000000\"\r\n"+
+		"\r\n"+
+		"--=_00000000000000000000000000000000\r\n"+
+		"Content-Transfer-Encoding: quoted-printable\r\n"+
+		"Content-Type: text/plain; charset=utf-8\r\n"+
+		"\r\n"+
+		"Open this link:\r\n"+
+		"https://app.example.com/?token=3Dabc\r\n"+
+		"\r\n--=_00000000000000000000000000000000\r\n"+
+		"Content-Transfer-Encoding: quoted-printable\r\n"+
+		"Content-Type: text/html; charset=utf-8\r\n"+
+		"\r\n"+
+		"<a href=3D\"https://app.example.com/?token=3Dabc\">Confirm</a>\r\n"+
+		"\r\n--=_00000000000000000000000000000000--\r\n", string(content))
+}
+
+func TestComposeKeepsWindowsLineEndingsSingle(t *testing.T) {
+	sender := newTestSender(t)
+
+	content, err := sender.compose(Message{To: "alice@example.com", Subject: "Hello", Body: "one\r\ntwo\n"})
+
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "\r\n\r\none\r\ntwo\r\n")
+}

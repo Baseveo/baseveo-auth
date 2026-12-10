@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/baseveo/baseveo-auth/internal/mail"
+	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
 )
 
 // UserUpdate is what a signed-in user changes about themselves; nil fields stay as they are.
@@ -104,30 +104,21 @@ func (service *Service) requestEmailChange(ctx context.Context, current User, ne
 	if err != nil {
 		return fmt.Errorf("record pending email: %w", err)
 	}
-	if err := service.dependencies.Mailer.Send(ctx, service.linkEmail(newEmail, PurposeEmailChange, issued)); err != nil {
+	link := emailtemplate.Data{Email: current.Email, NewEmail: newEmail, Link: service.linkURL(PurposeEmailChange, issued.Token), Code: issued.Code}
+	if err := service.sendEmail(ctx, emailtemplate.EmailChange, newEmail, link); err != nil {
 		return fmt.Errorf("send email change link: %w", err)
 	}
 	if current.Email == "" {
 		// An anonymous user has no address to warn.
 		return nil
 	}
-	if err := service.dependencies.Mailer.Send(ctx, emailChangeNotice(current.Email, newEmail)); err != nil {
+	// The notice tells the current address about a change it does not confirm, so that the owner
+	// notices when someone with a stolen session moves the account away.
+	notice := emailtemplate.Data{Email: current.Email, NewEmail: newEmail}
+	if err := service.sendEmail(ctx, emailtemplate.EmailChangeNotice, current.Email, notice); err != nil {
 		return fmt.Errorf("send email change notice: %w", err)
 	}
 	return nil
-}
-
-// emailChangeNotice tells the current address about a change it does not confirm, so that the
-// owner notices when someone with a stolen session moves the account away.
-func emailChangeNotice(currentEmail, newEmail string) mail.Message {
-	return mail.Message{
-		To:      currentEmail,
-		Subject: "Your email address is about to change",
-		Body: "Someone signed in to your account asked to change its email address to " + newEmail + ". " +
-			"The change happens when that address confirms it.\n\n" +
-			"If you did not ask for it, change your password now: this cancels the change and ends " +
-			"every other session.\n",
-	}
 }
 
 // Settings are what an application needs to show the right sign-in options.

@@ -1,0 +1,7 @@
+You were invited to create an account. To accept, open this link:
+
+{{.Link}}
+
+Or enter this code: {{.Code}}
+
+The link and the code work once and expire in 24 hours. If you do not want an account, ignore this email.

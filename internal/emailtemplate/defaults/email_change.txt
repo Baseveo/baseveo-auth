@@ -1,0 +1,7 @@
+To make this address the one of your account, open this link:
+
+{{.Link}}
+
+Or enter this code: {{.Code}}
+
+The link and the code work once and expire in 24 hours. If you did not ask for this change, ignore this email.

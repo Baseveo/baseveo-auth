@@ -6,12 +6,14 @@ import (
 	"fmt"
 	netmail "net/mail"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
 	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/mail"
 	"github.com/baseveo/baseveo-auth/internal/oauth"
@@ -52,6 +54,8 @@ type Config struct {
 type EmailConfig struct {
 	SMTP                 mail.SMTPSettings
 	ConfirmationRequired bool
+	// Templates are the built-in templates, replaced file by file by those of EMAIL_TEMPLATES_DIR.
+	Templates *emailtemplate.Set
 }
 
 // OAuthConfig holds the settings of OAuth sign-in.
@@ -361,11 +365,24 @@ func loadEmail(lookup func(string) (string, bool)) (*EmailConfig, []error) {
 		problems = append(problems, errors.New("EMAIL_CONFIRMATION_REQUIRED must be true or false"))
 	}
 
+	templatesDirectory := valueOr(lookup, "EMAIL_TEMPLATES_DIR", "")
 	if host == "" {
 		if confirmationRequired {
 			problems = append(problems, errors.New("EMAIL_CONFIRMATION_REQUIRED needs SMTP_HOST, to send the confirmation links"))
 		}
+		if templatesDirectory != "" {
+			problems = append(problems, errors.New("EMAIL_TEMPLATES_DIR needs SMTP_HOST, to send the emails"))
+		}
 		return nil, problems
+	}
+
+	templates := emailtemplate.Default()
+	if templatesDirectory != "" {
+		loaded, err := emailtemplate.Load(os.DirFS(templatesDirectory))
+		if err != nil {
+			problems = append(problems, fmt.Errorf("EMAIL_TEMPLATES_DIR: %w", err))
+		}
+		templates = loaded
 	}
 
 	port := valueOr(lookup, "SMTP_PORT", "587")
@@ -390,6 +407,7 @@ func loadEmail(lookup func(string) (string, bool)) (*EmailConfig, []error) {
 			Sender:   sender,
 		},
 		ConfirmationRequired: confirmationRequired,
+		Templates:            templates,
 	}, nil
 }
 
