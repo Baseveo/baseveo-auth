@@ -80,7 +80,7 @@ Besides identity and metadata, the access token carries `aal` (`aal1` or `aal2`)
 
 `PUT /user` accepts three fields. Each one is checked before anything changes: a refused field leaves the account as it was.
 
-- **`data`** is merged into `user_metadata`: a key sent replaces the key of the same name, a key set to `null` is removed, the others stay. The result must not exceed 4 KiB in compact JSON (`metadata_too_large`), nor must `app_metadata`.
+- **`data`** is merged into `user_metadata`: a key sent replaces the key of the same name, a key set to `null` is removed, the others stay. The result must not exceed 1 KiB in compact JSON (`metadata_too_large`); `app_metadata` must not exceed 512 bytes, its `provider` and `providers` keys included. Both travel in every access token, which must fit in a proxy's 8 KB header line: see "Metadata in policies".
 - **`password`** closes the other sessions and cancels a pending email change: that is how a stolen account is taken back.
 - **`email`** requests an email change, which only the link sent to the new address confirms. A notice goes to the old address; it advises changing the password, which cancels the change. The response gives the pending address in `new_email`, and it is the same whether or not the new address is free. If the address is taken at confirmation time, `POST /verify` answers 409 `email_taken`. The email's code is verified with `type` `email_change` and the account's current address, which the application knows. A second request within the minute answers 429 `rate_limited` (reason `email_sent_recently`, `Retry-After` header). Without SMTP, the request answers 503 `email_disabled`.
 
@@ -121,6 +121,8 @@ The gateway's rate limit slows mass creation. No anonymous account is purged aut
 ## Metadata in policies
 
 `user_metadata`, which the user writes, and `app_metadata`, which only `service_role` writes, are also claims of the access token. A change only shows up there when the session is refreshed. `app_metadata` contains `provider` (first sign-in method: `email`, `google`, `github`, `apple`, `microsoft`, the name of an OpenID Connect provider) and `providers` (all those used), maintained by the service. RLS policies read both through `baseveo.user_metadata()` and `baseveo.app_metadata()`. Only `app_metadata` is suitable for access decisions. They also read all claims through `baseveo.jwt()`, the session's level through `baseveo.aal()` and anonymity through `baseveo.is_anonymous()`: `USING (baseveo.aal() = 'aal2')` requires a second factor.
+
+An access token never exceeds 7,936 bytes, so that the `Authorization` line fits in nginx's default 8 KB header buffer: the hybrid signature alone takes about 4.5 KB, which is why `user_metadata` is capped at 1 KiB and `app_metadata` at 512 bytes. A unit test builds the largest possible token and fails past the budget. Larger data belongs in a table of its own, read under RLS. Metadata stored above these caps before they existed is kept and returned, but the next write to that object must bring it under its cap.
 
 ## Cleanup
 

@@ -64,7 +64,7 @@ func (service *Service) UpdateUser(ctx context.Context, caller Caller, update Us
 		}
 	}
 	if update.Data != nil {
-		if err := current.UserMetadata.Merged(update.Data).checkSize("data"); err != nil {
+		if err := current.UserMetadata.Merged(update.Data).checkSize("data", MaximumUserMetadataBytes); err != nil {
 			return User{}, err
 		}
 	}
@@ -80,7 +80,7 @@ func (service *Service) UpdateUser(ctx context.Context, caller Caller, update Us
 		_, err := service.dependencies.Store.UpdateUser(ctx, userID, func(stored *StoredUser) error {
 			stored.UserMetadata = stored.UserMetadata.Merged(update.Data)
 			// Checked again inside the transaction: another request may have grown it meanwhile.
-			return stored.UserMetadata.checkSize("data")
+			return stored.UserMetadata.checkSize("data", MaximumUserMetadataBytes)
 		}, service.dependencies.Now())
 		if err != nil {
 			return User{}, fmt.Errorf("update user_metadata: %w", err)

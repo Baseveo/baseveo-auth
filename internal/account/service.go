@@ -124,7 +124,7 @@ type SignUpResult struct {
 // data becomes the user's user_metadata. redirectTo, when not empty, is the page the
 // confirmation link opens instead of SITE_URL (see emailRedirect).
 func (service *Service) SignUp(ctx context.Context, email, password string, data Metadata, redirectTo string) (SignUpResult, error) {
-	if err := data.checkSize("data"); err != nil {
+	if err := data.checkSize("data", MaximumUserMetadataBytes); err != nil {
 		return SignUpResult{}, err
 	}
 	page, err := service.emailRedirect(redirectTo)

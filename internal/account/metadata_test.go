@@ -40,15 +40,38 @@ func TestSignUpDataBecomesTheUsersMetadataAndReachesTheToken(t *testing.T) {
 	assert.JSONEq(t, `{"provider":"email","providers":["email"]}`, marshal(t, claims.AppMetadata))
 }
 
-func TestSignUpRefusesMetadataOverFourKibibytes(t *testing.T) {
+func TestSignUpRefusesUserMetadataOverOneKibibyte(t *testing.T) {
 	fixture := newFixture(t)
-	oversized := account.Metadata{"bio": json.RawMessage(`"` + strings.Repeat("a", 4096) + `"`)}
+	oversized := account.Metadata{"bio": json.RawMessage(`"` + strings.Repeat("a", 1024) + `"`)}
 
 	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, oversized, "")
 
 	var metadataError *account.MetadataError
 	require.ErrorAs(t, err, &metadataError)
 	assert.Equal(t, account.MetadataError{Field: "data", Reason: "metadata_too_large", Message: metadataError.Message}, *metadataError)
+}
+
+func TestSignUpAcceptsUserMetadataOfExactlyOneKibibyte(t *testing.T) {
+	fixture := newFixture(t)
+	// {"bio":"…"} adds 10 bytes around the value.
+	full := account.Metadata{"bio": json.RawMessage(`"` + strings.Repeat("a", 1014) + `"`)}
+
+	_, err := fixture.service.SignUp(t.Context(), aliceEmail, alicePassword, full, "")
+
+	require.NoError(t, err)
+}
+
+func TestTheProviderKeysCountInTheAppMetadataCap(t *testing.T) {
+	fixture := newFixture(t)
+	signedIn, _ := signedInAlice(t, fixture)
+	// 491 bytes alone, over 512 once the service adds "provider":"email","providers":["email"].
+	plan := account.Metadata{"plan": json.RawMessage(`"` + strings.Repeat("a", 480) + `"`)}
+
+	_, err := fixture.service.UpdateUserAsAdmin(t.Context(), signedIn.User.ID, account.AdminUpdate{AppMetadata: plan})
+
+	var metadataError *account.MetadataError
+	require.ErrorAs(t, err, &metadataError)
+	assert.Equal(t, account.MetadataError{Field: "app_metadata", Reason: "metadata_too_large", Message: metadataError.Message}, *metadataError)
 }
 
 func TestTheProvidersOfAUserGrowWithEachNewWayToSignIn(t *testing.T) {

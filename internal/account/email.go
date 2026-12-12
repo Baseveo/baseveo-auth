@@ -173,7 +173,7 @@ func (service *Service) RequestMagicLink(ctx context.Context, email string, crea
 	if err != nil {
 		return err
 	}
-	if err := data.checkSize("data"); err != nil {
+	if err := data.checkSize("data", MaximumUserMetadataBytes); err != nil {
 		return err
 	}
 	page, err := service.emailRedirect(redirectTo)

@@ -98,13 +98,13 @@ func (service *Service) UpdateUserAsAdmin(ctx context.Context, id string, update
 		}
 		if update.UserMetadata != nil {
 			stored.UserMetadata = stored.UserMetadata.Merged(update.UserMetadata)
-			if err := stored.UserMetadata.checkSize("user_metadata"); err != nil {
+			if err := stored.UserMetadata.checkSize("user_metadata", MaximumUserMetadataBytes); err != nil {
 				return err
 			}
 		}
 		if update.AppMetadata != nil {
 			stored.AppMetadata = stored.AppMetadata.Merged(update.AppMetadata)
-			if err := stored.AppMetadata.checkSize("app_metadata"); err != nil {
+			if err := stored.AppMetadata.checkSize("app_metadata", MaximumAppMetadataBytes); err != nil {
 				return err
 			}
 		}
@@ -207,7 +207,7 @@ func (service *Service) GenerateLink(ctx context.Context, request LinkRequest) (
 	if !known {
 		return GeneratedLink{}, ErrInvalidLinkType
 	}
-	if err := request.Data.checkSize("data"); err != nil {
+	if err := request.Data.checkSize("data", MaximumUserMetadataBytes); err != nil {
 		return GeneratedLink{}, err
 	}
 	page, err := service.emailRedirect(request.RedirectTo)
@@ -283,7 +283,7 @@ func (service *Service) Invite(ctx context.Context, email string, data Metadata,
 	if service.dependencies.Mailer == nil {
 		return User{}, ErrEmailDisabled
 	}
-	if err := data.checkSize("data"); err != nil {
+	if err := data.checkSize("data", MaximumUserMetadataBytes); err != nil {
 		return User{}, err
 	}
 	page, err := service.emailRedirect(redirectTo)

@@ -42,10 +42,10 @@ func TestUserUpdatesNameTheFieldAtFault(t *testing.T) {
 		},
 		{
 			name: "metadata too large",
-			body: `{"data":{"bio":"` + strings.Repeat("a", 4096) + `"}}`,
+			body: `{"data":{"bio":"` + strings.Repeat("a", 1024) + `"}}`,
 			expected: detailedError{
 				Error: "invalid_request", Reason: "metadata_too_large", Parameter: "data",
-				Message: "data takes 4106 bytes in compact JSON, over the limit of 4096",
+				Message: "data takes 1034 bytes in compact JSON, over the limit of 1024",
 			},
 		},
 		{

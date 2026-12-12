@@ -19,7 +19,7 @@ func (service *Service) SignInAnonymously(ctx context.Context, data Metadata) (S
 	if !service.dependencies.AnonymousSignInEnabled {
 		return SignedIn{}, ErrAnonymousSignInDisabled
 	}
-	if err := data.checkSize("data"); err != nil {
+	if err := data.checkSize("data", MaximumUserMetadataBytes); err != nil {
 		return SignedIn{}, err
 	}
 	user, err := service.dependencies.Store.CreateUser(ctx, NewUser{

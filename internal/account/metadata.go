@@ -7,9 +7,14 @@ import (
 	"maps"
 )
 
-// maximumMetadataBytes caps each metadata object, in compact JSON. Both objects travel in every
-// access token, which already weighs about 5 KB with its two signatures.
-const maximumMetadataBytes = 4096
+// Caps of the metadata objects, in compact JSON. Both objects travel in every access token, which
+// must fit in nginx's default 8 KB header line: the hybrid signature alone takes
+// about 4.5 KB. Two caps rather than a shared one, so that a user filling their own metadata never
+// stops an administrator from writing app_metadata, whose cap includes the provider keys.
+const (
+	MaximumUserMetadataBytes = 1024
+	MaximumAppMetadataBytes  = 512
+)
 
 // Provider names kept in app_metadata. EmailProvider covers passwords, email links and codes;
 // OAuth sign-ins use the provider's own name.
@@ -67,17 +72,17 @@ func (metadata Metadata) orEmpty() Metadata {
 	return metadata
 }
 
-// checkSize refuses metadata over maximumMetadataBytes in compact JSON.
-func (metadata Metadata) checkSize(field string) error {
+// checkSize refuses metadata over maximum bytes in compact JSON.
+func (metadata Metadata) checkSize(field string, maximum int) error {
 	encoded, err := json.Marshal(metadata.orEmpty())
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", field, err)
 	}
-	if len(encoded) > maximumMetadataBytes {
+	if len(encoded) > maximum {
 		return &MetadataError{
 			Field:   field,
 			Reason:  ReasonMetadataTooLarge,
-			Message: fmt.Sprintf("%s takes %d bytes in compact JSON, over the limit of %d", field, len(encoded), maximumMetadataBytes),
+			Message: fmt.Sprintf("%s takes %d bytes in compact JSON, over the limit of %d", field, len(encoded), maximum),
 		}
 	}
 	return nil
