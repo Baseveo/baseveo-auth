@@ -640,35 +640,96 @@ func (store *Store) RevokeAllSessions(ctx context.Context, userID string, revoke
 	return nil
 }
 
-// UseOneTimeCode uses the code in a single UPDATE, then counts a failed attempt when it did not
-// match, so that concurrent guesses cannot get past the attempt limit together.
-func (store *Store) UseOneTimeCode(ctx context.Context, userID string, purpose account.Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) (string, error) {
-	var email *string
-	err := store.pool.QueryRow(ctx, `
-		UPDATE auth.one_time_tokens
-		SET used_at = $4
-		WHERE user_id = $1::uuid AND purpose = $2 AND code_hash = $3
-		  AND used_at IS NULL AND expires_at > $4 AND failed_code_attempts < $5
-		RETURNING email`,
-		userID, string(purpose), codeHash, usedAt, maximumAttempts,
-	).Scan(&email)
-	if err == nil {
-		return stringOrEmpty(email), nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", fmt.Errorf("mark one-time code as used: %w", err)
-	}
-
-	_, err = store.pool.Exec(ctx, `
-		UPDATE auth.one_time_tokens
-		SET failed_code_attempts = failed_code_attempts + 1
-		WHERE user_id = $1::uuid AND purpose = $2 AND used_at IS NULL AND expires_at > $3`,
-		userID, string(purpose), usedAt,
+// UseOneTimeCode checks the account's failed codes and uses the code in one statement, then counts
+// a failure when the code did not match.
+//
+// The user's row stays locked meanwhile, so that concurrent guesses on one account run one after
+// the other. The statement alone would not be enough: it reads auth.code_failures as of its start,
+// so two concurrent guesses could both count 19 failures and both be checked. The per-code limit
+// needs no lock, since its counter sits on the token row that the UPDATE rechecks.
+func (store *Store) UseOneTimeCode(ctx context.Context, userID string, purpose account.Purpose, codeHash []byte, usedAt time.Time, limits account.CodeLimits) (string, error) {
+	windowStart := usedAt.Add(-limits.Window)
+	var (
+		email string
+		// refusal is returned once the transaction is committed: returning it from the
+		// transaction would roll back the failure just recorded and the expired rows deleted.
+		refusal error
 	)
+	err := pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
+		err := transaction.QueryRow(ctx, `SELECT true FROM auth.users WHERE id = $1::uuid FOR UPDATE`, userID).Scan(new(bool))
+		if errors.Is(err, pgx.ErrNoRows) {
+			// The user was deleted since the caller found them.
+			return account.ErrInvalidLink
+		}
+		if err != nil {
+			return fmt.Errorf("lock user: %w", err)
+		}
+
+		var (
+			failures      int
+			oldestFailure *time.Time
+			used          bool
+			usedEmail     *string
+		)
+		// The deletion does not show in the count of the same statement: the count leaves out
+		// the same rows with its own condition on failed_at.
+		err = transaction.QueryRow(ctx, `
+			WITH expired AS (
+				DELETE FROM auth.code_failures
+				WHERE user_id = $1::uuid AND failed_at <= $6
+			), failures AS (
+				SELECT count(*) AS total, min(failed_at) AS oldest
+				FROM auth.code_failures
+				WHERE user_id = $1::uuid AND failed_at > $6
+			), used AS (
+				UPDATE auth.one_time_tokens
+				SET used_at = $4
+				WHERE user_id = $1::uuid AND purpose = $2 AND code_hash = $3
+				  AND used_at IS NULL AND expires_at > $4 AND failed_code_attempts < $5
+				  AND (SELECT total FROM failures) < $7
+				RETURNING email
+			)
+			SELECT failures.total, failures.oldest, EXISTS (SELECT FROM used), (SELECT email FROM used)
+			FROM failures`,
+			userID, string(purpose), codeHash, usedAt, limits.PerCode, windowStart, limits.PerAccount,
+		).Scan(&failures, &oldestFailure, &used, &usedEmail)
+		if err != nil {
+			return fmt.Errorf("check code failures and use one-time code: %w", err)
+		}
+		switch {
+		case failures >= limits.PerAccount && oldestFailure != nil:
+			// A refused attempt is not counted: the account would otherwise stay locked for as
+			// long as an attacker keeps trying.
+			refusal = &account.TooManyCodeAttemptsError{RetryAfter: oldestFailure.Sub(windowStart)}
+			return nil
+		case used:
+			email = stringOrEmpty(usedEmail)
+			return nil
+		}
+
+		_, err = transaction.Exec(ctx, `
+			UPDATE auth.one_time_tokens
+			SET failed_code_attempts = failed_code_attempts + 1
+			WHERE user_id = $1::uuid AND purpose = $2 AND used_at IS NULL AND expires_at > $3`,
+			userID, string(purpose), usedAt,
+		)
+		if err != nil {
+			return fmt.Errorf("count failed code attempt: %w", err)
+		}
+		_, err = transaction.Exec(ctx, `INSERT INTO auth.code_failures (user_id, failed_at) VALUES ($1::uuid, $2)`, userID, usedAt)
+		if err != nil {
+			return fmt.Errorf("record failed code: %w", err)
+		}
+		refusal = account.ErrInvalidLink
+		return nil
+	})
 	if err != nil {
-		return "", fmt.Errorf("count failed code attempt: %w", err)
+		return "", err
 	}
-	return "", account.ErrInvalidLink
+	if refusal != nil {
+		return "", refusal
+	}
+	return email, nil
 }
 
 // SaveOAuthFlow stores an OAuth sign-in waiting for the provider's redirect.

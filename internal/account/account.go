@@ -38,6 +38,31 @@ var (
 // user too recently.
 var ErrTooManyEmails = errors.New("a link was sent to this user too recently")
 
+// ErrTooManyCodeAttempts is the kind of every TooManyCodeAttemptsError.
+var ErrTooManyCodeAttempts = errors.New("too many wrong codes for this account: open the link from the email instead, or try again later")
+
+// TooManyCodeAttemptsError refuses every email code of an account that reached its limit of
+// failed codes, a correct one included, so that the answer never tells which
+// guess was right.
+type TooManyCodeAttemptsError struct {
+	// RetryAfter is how long until the oldest failure in the window leaves it.
+	RetryAfter time.Duration
+}
+
+func (limitError *TooManyCodeAttemptsError) Error() string { return ErrTooManyCodeAttempts.Error() }
+
+func (limitError *TooManyCodeAttemptsError) Unwrap() error { return ErrTooManyCodeAttempts }
+
+// CodeLimits bound how many wrong email codes can be tried.
+type CodeLimits struct {
+	// PerCode wrong attempts make a code unusable.
+	PerCode int
+	// PerAccount failed codes within Window, all purposes together, make every code of the
+	// account refused until the oldest of them leaves the window.
+	PerAccount int
+	Window     time.Duration
+}
+
 // Purpose says what a one-time token sent by email is for.
 type Purpose string
 
@@ -312,9 +337,12 @@ type Store interface {
 	// when no token of this purpose has the hash, ErrUnknownLink; all three wrap ErrInvalidLink.
 	UseOneTimeToken(ctx context.Context, hash []byte, purpose Purpose, usedAt time.Time) (UsedOneTimeToken, error)
 	// UseOneTimeCode atomically marks the user's unused, unexpired token of this purpose as used
-	// when codeHash matches its code and fewer than maximumAttempts wrong codes were tried, and
-	// returns the token's address. Any other attempt counts as a wrong code and gives ErrInvalidLink.
-	UseOneTimeCode(ctx context.Context, userID string, purpose Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) (string, error)
+	// when codeHash matches its code and fewer than limits.PerCode wrong codes were tried, and
+	// returns the token's address. Any other attempt counts as a wrong code, for the token and for
+	// the account, and gives ErrInvalidLink. When the account already has limits.PerAccount failed
+	// codes within limits.Window, it gives a *TooManyCodeAttemptsError instead, uses nothing and
+	// counts nothing; failures older than the window are deleted.
+	UseOneTimeCode(ctx context.Context, userID string, purpose Purpose, codeHash []byte, usedAt time.Time, limits CodeLimits) (string, error)
 	SaveOAuthFlow(ctx context.Context, flow OAuthFlow) error
 	// TakeOAuthFlow removes and returns the unexpired flow with this state hash, so a state works
 	// once. Any other state gives ErrInvalidOAuthState.

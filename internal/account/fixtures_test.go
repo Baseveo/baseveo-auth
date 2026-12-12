@@ -163,6 +163,8 @@ type memoryStore struct {
 	sessions      map[string]*memorySession
 	refreshTokens map[string]*memoryRefreshToken
 	oneTimeTokens map[string]*memoryOneTimeToken
+	// codeFailures holds, by user ID, when each failed email code was tried.
+	codeFailures  map[string][]time.Time
 	oauth         memoryOAuth
 	factors       map[string]*account.StoredFactor
 	challenges    map[string]*memoryChallenge
@@ -203,6 +205,7 @@ func newMemoryStore() *memoryStore {
 		sessions:      map[string]*memorySession{},
 		refreshTokens: map[string]*memoryRefreshToken{},
 		oneTimeTokens: map[string]*memoryOneTimeToken{},
+		codeFailures:  map[string][]time.Time{},
 		oauth:         newMemoryOAuth(),
 		factors:       map[string]*account.StoredFactor{},
 		challenges:    map[string]*memoryChallenge{},
@@ -537,18 +540,25 @@ func (store *memoryStore) RevokeAllSessions(_ context.Context, userID string, _ 
 	return nil
 }
 
-func (store *memoryStore) UseOneTimeCode(_ context.Context, userID string, purpose account.Purpose, codeHash []byte, usedAt time.Time, maximumAttempts int) (string, error) {
+func (store *memoryStore) UseOneTimeCode(_ context.Context, userID string, purpose account.Purpose, codeHash []byte, usedAt time.Time, limits account.CodeLimits) (string, error) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
+	windowStart := usedAt.Add(-limits.Window)
+	failures := slices.DeleteFunc(store.codeFailures[userID], func(failedAt time.Time) bool { return !failedAt.After(windowStart) })
+	store.codeFailures[userID] = failures
+	if len(failures) >= limits.PerAccount {
+		return "", &account.TooManyCodeAttemptsError{RetryAfter: slices.MinFunc(failures, time.Time.Compare).Sub(windowStart)}
+	}
 	for _, token := range store.oneTimeTokens {
 		if token.userID != userID || token.purpose != purpose || token.used || !usedAt.Before(token.expiresAt) {
 			continue
 		}
-		if token.codeHash == hex.EncodeToString(codeHash) && token.failedCodeAttempts < maximumAttempts {
+		if token.codeHash == hex.EncodeToString(codeHash) && token.failedCodeAttempts < limits.PerCode {
 			token.used = true
 			return token.email, nil
 		}
 		token.failedCodeAttempts++
 	}
+	store.codeFailures[userID] = append(failures, usedAt)
 	return "", account.ErrInvalidLink
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -374,6 +375,8 @@ func (handler *Handler) verify(writer http.ResponseWriter, request *http.Request
 	switch {
 	case errors.Is(err, ErrInvalidLink):
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{Error: "invalid_link", Reason: reasonOf(err), Message: err.Error()})
+	case errors.Is(err, ErrTooManyCodeAttempts):
+		writeTooManyCodeAttempts(writer, err)
 	case errors.Is(err, ErrUserNotFound):
 		// The account the link was sent to has been deleted since.
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{Error: "invalid_link", Reason: "unknown_link", Message: ErrUnknownLink.Error()})
@@ -387,6 +390,20 @@ func (handler *Handler) verify(writer http.ResponseWriter, request *http.Request
 	default:
 		writeJSON(writer, http.StatusOK, newSessionResponse(signedIn))
 	}
+}
+
+// writeTooManyCodeAttempts answers a code refused by the per-account limit. The
+// precise reason reveals that someone guessed codes, but only to a caller who already knows the
+// address and sends codes for it.
+func writeTooManyCodeAttempts(writer http.ResponseWriter, err error) {
+	var limitError *TooManyCodeAttemptsError
+	if errors.As(err, &limitError) {
+		// Rounded up, so that a client retrying on time is never refused again.
+		writer.Header().Set("Retry-After", strconv.FormatInt(int64(math.Ceil(limitError.RetryAfter.Seconds())), 10))
+	}
+	httperror.Write(writer, http.StatusTooManyRequests, httperror.Response{
+		Error: "rate_limited", Reason: "too_many_code_attempts", Parameter: "code", Message: ErrTooManyCodeAttempts.Error(),
+	})
 }
 
 func (handler *Handler) resend(writer http.ResponseWriter, request *http.Request) {

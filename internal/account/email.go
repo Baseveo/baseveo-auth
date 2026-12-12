@@ -23,10 +23,13 @@ const (
 	// minimumEmailInterval keeps anyone from flooding a mailbox by asking for links in a loop,
 	// and bounds how fast codes can be guessed.
 	minimumEmailInterval = time.Minute
-	// maximumCodeAttempts wrong codes make a code unusable: six digits are few enough to guess.
-	maximumCodeAttempts = 5
-	codeDigits          = 6
+	codeDigits           = 6
 )
+
+// codeLimits keep six-digit codes, few enough to guess, from being guessed: five wrong codes make
+// a code unusable, and 20 failed codes over 24 hours lock out every code of the account, so that
+// an attacker cannot keep guessing day after day.
+var codeLimits = CodeLimits{PerCode: 5, PerAccount: 20, Window: 24 * time.Hour}
 
 // codeValues is the number of distinct six-digit codes.
 var codeValues = big.NewInt(1_000_000)
@@ -90,9 +93,12 @@ func (service *Service) VerifyCode(ctx context.Context, purpose Purpose, email, 
 	}
 
 	now := service.dependencies.Now()
-	address, err := service.dependencies.Store.UseOneTimeCode(ctx, storedUser.ID, purpose, hashToken(code), now, maximumCodeAttempts)
+	address, err := service.dependencies.Store.UseOneTimeCode(ctx, storedUser.ID, purpose, hashToken(code), now, codeLimits)
 	if errors.Is(err, ErrInvalidLink) {
 		return SignedIn{}, ErrWrongCode
+	}
+	if errors.Is(err, ErrTooManyCodeAttempts) {
+		return SignedIn{}, err
 	}
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("use code: %w", err)

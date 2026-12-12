@@ -463,8 +463,8 @@ func TestOneTimeCodeWorksOnceWithTheRightCode(t *testing.T) {
 	user, _ := createUserWithSession(t, store)
 	saveTokenWithCode(t, store, user.ID, "123456")
 
-	_, firstErr := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
-	_, secondErr := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
+	_, firstErr := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, codeLimits)
+	_, secondErr := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, codeLimits)
 
 	require.NoError(t, firstErr)
 	require.ErrorIs(t, secondErr, account.ErrInvalidLink)
@@ -475,11 +475,11 @@ func TestOneTimeCodeStopsWorkingAfterTheMaximumOfWrongAttempts(t *testing.T) {
 	user, _ := createUserWithSession(t, store)
 	saveTokenWithCode(t, store, user.ID, "123456")
 	for range 5 {
-		_, err := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("000000"), now, 5)
+		_, err := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("000000"), now, codeLimits)
 		require.ErrorIs(t, err, account.ErrInvalidLink)
 	}
 
-	_, err := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, 5)
+	_, err := store.UseOneTimeCode(t.Context(), user.ID, account.PurposeMagicLink, codeHash("123456"), now, codeLimits)
 
 	require.ErrorIs(t, err, account.ErrInvalidLink)
 }
