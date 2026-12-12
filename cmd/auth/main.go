@@ -125,6 +125,9 @@ func run() error {
 		defer emails.Wait()
 		dependencies.Mailer = emails
 		dependencies.EmailConfirmationRequired = settings.Email.ConfirmationRequired
+		if !settings.Email.SMTP.RequireTLS && !mail.IsLocalHost(settings.Email.SMTP.Host) {
+			slog.Warn("SMTP_REQUIRE_TLS is false for a remote SMTP_HOST: emails, with the links and codes that open sessions, can go out in clear", "host", settings.Email.SMTP.Host)
+		}
 		if !settings.Email.ConfirmationRequired {
 			slog.Warn("EMAIL_CONFIRMATION_REQUIRED is false: sign-up tells whether an address already has an account")
 		}

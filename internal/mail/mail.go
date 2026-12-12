@@ -26,6 +26,14 @@ import (
 // implicitTLSPort is the SMTP submission port where TLS starts with the connection (RFC 8314).
 const implicitTLSPort = "465"
 
+// ReasonSTARTTLSNotOffered is the reason logged when a server does not offer STARTTLS.
+const ReasonSTARTTLSNotOffered = "starttls_not_offered"
+
+// ErrSTARTTLSNotOffered refuses to go on with a server that does not offer STARTTLS while TLS is
+// required. Someone on the network path can remove STARTTLS from the server's
+// answer: going on in clear would hand them the links and codes that open sessions.
+var ErrSTARTTLSNotOffered = errors.New("the SMTP server does not offer STARTTLS: the email was not sent in clear (set SMTP_REQUIRE_TLS=false only for a local test server)")
+
 // Message is one email to one recipient.
 type Message struct {
 	To      string
@@ -43,6 +51,9 @@ type SMTPSettings struct {
 	Port     string
 	Username string
 	Password string
+	// RequireTLS refuses a server that does not offer STARTTLS on a port other than 465. Turned
+	// off, the sender goes on in clear with such a server, which only a local test server should be.
+	RequireTLS bool
 	// Sender is the From address, with or without a display name: "Baseveo <no-reply@example.com>".
 	Sender *netmail.Address
 }
@@ -110,10 +121,14 @@ func (sender *SMTPSender) dial(ctx context.Context) (net.Conn, error) {
 
 func (sender *SMTPSender) deliver(client *smtp.Client, recipient string, content []byte) error {
 	if sender.settings.Port != implicitTLSPort {
-		if offered, _ := client.Extension("STARTTLS"); offered {
+		offered, _ := client.Extension("STARTTLS")
+		switch {
+		case offered:
 			if err := client.StartTLS(sender.tlsConfig()); err != nil {
 				return fmt.Errorf("start TLS: %w", err)
 			}
+		case sender.settings.RequireTLS:
+			return ErrSTARTTLSNotOffered
 		}
 	}
 	if sender.settings.Username != "" {
@@ -140,6 +155,16 @@ func (sender *SMTPSender) deliver(client *smtp.Client, recipient string, content
 		return fmt.Errorf("finish SMTP data: %w", err)
 	}
 	return nil
+}
+
+// IsLocalHost reports whether host is localhost or a loopback address: the only hosts where an
+// SMTP server without TLS, such as Mailpit, is expected.
+func IsLocalHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	address := net.ParseIP(host)
+	return address != nil && address.IsLoopback()
 }
 
 // tlsConfig requires TLS 1.3. CurvePreferences stays empty on purpose: Go's
@@ -252,7 +277,11 @@ func (background *Background) Send(ctx context.Context, message Message) error {
 		sendContext, cancel := context.WithTimeout(detached, background.timeout)
 		defer cancel()
 		if err := background.next.Send(sendContext, message); err != nil {
-			slog.ErrorContext(sendContext, "email not sent", "subject", message.Subject, "error", err)
+			attributes := []any{"subject", message.Subject, "error", err}
+			if errors.Is(err, ErrSTARTTLSNotOffered) {
+				attributes = append(attributes, "reason", ReasonSTARTTLSNotOffered)
+			}
+			slog.ErrorContext(sendContext, "email not sent", attributes...)
 		}
 	})
 	return nil

@@ -105,6 +105,7 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "SMTP without site URL", values: withEmail(map[string]string{"SITE_URL": ""}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
 		{name: "relative site URL", values: withEmail(map[string]string{"SITE_URL": "/auth/callback"}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
 		{name: "invalid SMTP port", values: withEmail(map[string]string{"SMTP_PORT": "smtp"}), expectedProblem: "SMTP_PORT must be a port number"},
+		{name: "unparsable SMTP TLS flag", values: withEmail(map[string]string{"SMTP_REQUIRE_TLS": "maybe"}), expectedProblem: "SMTP_REQUIRE_TLS must be true or false"},
 		{name: "OAuth client ID without secret", values: withOAuth(map[string]string{"OAUTH_GITHUB_CLIENT_SECRET": ""}), expectedProblem: "OAUTH_GITHUB_CLIENT_ID and OAUTH_GITHUB_CLIENT_SECRET must be set together"},
 		{name: "OAuth without public URL", values: withOAuth(map[string]string{"PUBLIC_URL": ""}), expectedProblem: "PUBLIC_URL must be the gateway's public http or https URL"},
 		{name: "OAuth without site URL", values: withOAuth(map[string]string{"SITE_URL": ""}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
@@ -188,6 +189,29 @@ func TestLoadReadsTheEmailSettings(t *testing.T) {
 	assert.Equal(t, "no-reply@example.com", settings.Email.SMTP.Sender.Address)
 	assert.Equal(t, "https://app.example.com/auth/callback", settings.SiteURL.String())
 	assert.True(t, settings.Email.ConfirmationRequired)
+}
+
+func TestLoadRequiresSMTPTLSUnlessTurnedOffByName(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		expected bool
+	}{
+		{name: "unset", value: "", expected: true},
+		{name: "explicitly required", value: "true", expected: true},
+		{name: "turned off", value: "false", expected: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			lookup := environment(withEmail(map[string]string{"SMTP_REQUIRE_TLS": test.value}))
+
+			settings, err := config.Load(lookup)
+
+			require.NoError(t, err)
+			require.NotNil(t, settings.Email)
+			assert.Equal(t, test.expected, settings.Email.SMTP.RequireTLS)
+		})
+	}
 }
 
 func TestLoadRequiresEmailConfirmationByDefaultWhenEmailsCanBeSent(t *testing.T) {

@@ -413,6 +413,13 @@ func loadEmail(lookup func(string) (string, bool)) (*EmailConfig, []error) {
 		problems = append(problems, errors.New("SMTP_PORT must be a port number"))
 	}
 
+	// Required unless turned off by name: opportunistic STARTTLS can be stripped by anyone on the
+	// network path.
+	requireTLS, err := strconv.ParseBool(valueOr(lookup, "SMTP_REQUIRE_TLS", "true"))
+	if err != nil {
+		problems = append(problems, errors.New("SMTP_REQUIRE_TLS must be true or false"))
+	}
+
 	sender, err := netmail.ParseAddress(valueOr(lookup, "SMTP_SENDER", ""))
 	if err != nil {
 		problems = append(problems, fmt.Errorf("SMTP_SENDER must be an email address, such as \"Baseveo <no-reply@example.com>\": %w", err))
@@ -423,11 +430,12 @@ func loadEmail(lookup func(string) (string, bool)) (*EmailConfig, []error) {
 	}
 	return &EmailConfig{
 		SMTP: mail.SMTPSettings{
-			Host:     host,
-			Port:     port,
-			Username: valueOr(lookup, "SMTP_USERNAME", ""),
-			Password: valueOr(lookup, "SMTP_PASSWORD", ""),
-			Sender:   sender,
+			Host:       host,
+			Port:       port,
+			Username:   valueOr(lookup, "SMTP_USERNAME", ""),
+			Password:   valueOr(lookup, "SMTP_PASSWORD", ""),
+			RequireTLS: requireTLS,
+			Sender:     sender,
 		},
 		ConfirmationRequired: confirmationRequired,
 		Templates:            templates,

@@ -268,7 +268,8 @@ On first sign-in, an existing account with the same address receives the provide
 | `ACCESS_TOKEN_LIFETIME` | `15m` | Access token lifetime |
 | `REFRESH_TOKEN_LIFETIME` | `720h` | Refresh token lifetime |
 | `SMTP_HOST` | empty: emails disabled | SMTP server |
-| `SMTP_PORT` | `587` | `465` for TLS from the start of the connection; otherwise STARTTLS as soon as the server offers it |
+| `SMTP_PORT` | `587` | `465` for TLS from the start of the connection; otherwise STARTTLS, which the server must offer (see `SMTP_REQUIRE_TLS`) |
+| `SMTP_REQUIRE_TLS` | `true` | `true` refuses to send to a server that does not offer STARTTLS on a port other than 465: the email is not sent and the failure is logged with the reason `starttls_not_offered`. `false` sends in clear to such a server, only for a local test server such as Mailpit (see "Running"); the service logs a warning at startup when `SMTP_HOST` is then neither `localhost` nor a loopback address |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | empty | SMTP credentials, only sent over an encrypted connection (or to localhost) |
 | `SMTP_SENDER` | required with `SMTP_HOST` | Sender, for example `Baseveo <no-reply@example.com>` |
 | `SITE_URL` | required with `SMTP_HOST` or an OAuth provider | Application page opened by links, and default return after OAuth, in http or https |
@@ -301,6 +302,13 @@ The command prints `JWT_SIGNING_KEY`, to give to this service, and `JWT_PUBLIC_K
 
 ```bash
 DATABASE_URL=postgres://... JWT_SIGNING_KEY=... GATEWAY_SECRET=... ./bin/auth
+```
+
+For development, Mailpit catches the emails and shows them at `http://localhost:8025`. It does not offer STARTTLS, so TLS must be turned off by name:
+
+```bash
+docker run -d --rm --name mailpit -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit
+SMTP_HOST=localhost SMTP_PORT=1025 SMTP_REQUIRE_TLS=false SMTP_SENDER='Baseveo <no-reply@localhost>' SITE_URL=http://localhost:3000 DATABASE_URL=postgres://... JWT_SIGNING_KEY=... GATEWAY_SECRET=... ./bin/auth
 ```
 
 To change keys without downtime: add the new public key to the gateway's and realtime's `JWT_PUBLIC_KEYS`; give this service the new `JWT_SIGNING_KEY`, with the old public key in `JWT_PUBLIC_KEYS`; remove the old public key everywhere one access token lifetime later (15 minutes by default).
