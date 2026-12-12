@@ -13,7 +13,7 @@ const AnonymousProvider = "anonymous"
 var ErrAnonymousSignInDisabled = errors.New("anonymous sign-in is disabled: set ANONYMOUS_SIGN_IN_ENABLED=true")
 
 // SignInAnonymously creates a user without address or password and signs them in, so that an
-// application can keep what a visitor does before they sign up (decision 0023). data becomes
+// application can keep what a visitor does before they sign up. data becomes
 // the user's user_metadata. The user keeps their ID, and so their rows, once they give an address.
 func (service *Service) SignInAnonymously(ctx context.Context, data Metadata) (SignedIn, error) {
 	if !service.dependencies.AnonymousSignInEnabled {

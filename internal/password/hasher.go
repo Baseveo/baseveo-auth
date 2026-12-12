@@ -21,7 +21,7 @@ type Parameters struct {
 	KeyLength   uint32
 }
 
-// RecommendedParameters follow the second recommended option of RFC 9106 (decision 0015), well
+// RecommendedParameters follow the second recommended option of RFC 9106, well
 // above the OWASP minimum. Each hash takes 64 MiB, so the hasher bounds how many run at once.
 var RecommendedParameters = Parameters{
 	Memory:      64 * 1024,

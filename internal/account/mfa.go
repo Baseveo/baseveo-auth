@@ -12,7 +12,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/totp"
 )
 
-// Second factors (decision 0023).
+// Second factors.
 const (
 	FactorTypeTOTP   = "totp"
 	FactorUnverified = "unverified"
@@ -160,7 +160,7 @@ type Caller struct {
 	UserID    string
 	SessionID string
 	// AAL is the assurance level of the token: aal1, aal2, or empty for a token issued before
-	// decision 0023, which counts as aal1.
+	// second factors existed, which counts as aal1.
 	AAL string
 }
 

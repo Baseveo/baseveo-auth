@@ -1,5 +1,5 @@
 // Package totp computes the time-based one-time passwords of RFC 6238 that authenticator apps
-// show: HMAC-SHA-1, six digits, a new code every 30 seconds (decision 0023).
+// show: HMAC-SHA-1, six digits, a new code every 30 seconds.
 package totp
 
 import (

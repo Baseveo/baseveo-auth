@@ -51,7 +51,7 @@ type verifyFactorRequest struct {
 	Code        string `json:"code"`
 }
 
-// registerFactors mounts the second factor routes of the signed-in user (decision 0023).
+// registerFactors mounts the second factor routes of the signed-in user.
 func (handler *Handler) registerFactors(router *http.ServeMux) {
 	router.HandleFunc("POST /factors", handler.enrol)
 	router.HandleFunc("POST /factors/{id}/challenge", handler.challenge)

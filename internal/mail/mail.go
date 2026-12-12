@@ -142,7 +142,7 @@ func (sender *SMTPSender) deliver(client *smtp.Client, recipient string, content
 	return nil
 }
 
-// tlsConfig requires TLS 1.3 (decision 0015). CurvePreferences stays empty on purpose: Go's
+// tlsConfig requires TLS 1.3. CurvePreferences stays empty on purpose: Go's
 // default already prefers the hybrid post-quantum key exchanges, and listing groups would only
 // remove some of them.
 func (sender *SMTPSender) tlsConfig() *tls.Config {

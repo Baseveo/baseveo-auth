@@ -26,7 +26,7 @@ import (
 type Config struct {
 	Port        string
 	DatabaseURL string
-	// SigningKey signs access tokens (decision 0015); only this service holds it.
+	// SigningKey signs access tokens; only this service holds it.
 	SigningKey *basetoken.PrivateKey
 	// OtherPublicKeys are still accepted, such as the previous key during a rotation.
 	OtherPublicKeys []*basetoken.PublicKey
@@ -45,11 +45,11 @@ type Config struct {
 	// OAuth is nil when no provider is configured.
 	OAuth *OAuthConfig
 	// MFAKey encrypts TOTP secrets; nil when MFA_ENCRYPTION_KEY is not set, which turns second
-	// factors off (decision 0023).
+	// factors off.
 	MFAKey *encryption.Key
 	// AnonymousSignInEnabled lets POST /anonymous create users without address or password.
 	AnonymousSignInEnabled bool
-	// PasswordMinLength is the fewest characters a password may have (decision 0025).
+	// PasswordMinLength is the fewest characters a password may have.
 	PasswordMinLength int
 	// UnconfirmedUserRetention is how long an account that never confirmed its address nor
 	// signed in is kept; zero keeps such accounts.

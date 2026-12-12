@@ -92,7 +92,7 @@ func (user User) hasVerifiedFactor() bool {
 	return false
 }
 
-// Authenticator assurance levels of a session (decision 0023).
+// Authenticator assurance levels of a session.
 const (
 	AAL1 = "aal1"
 	AAL2 = "aal2"

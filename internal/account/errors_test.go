@@ -12,7 +12,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/account"
 )
 
-// detailedError is the error format of decision 0016.
+// detailedError is the error format every service shares.
 type detailedError struct {
 	Error      string   `json:"error"`
 	Reason     string   `json:"reason"`

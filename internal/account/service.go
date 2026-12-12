@@ -64,7 +64,7 @@ type Dependencies struct {
 	// AdditionalRedirectURLs are web origins besides SiteURL's, and application addresses
 	// (myapp://callback), that OAuth may redirect to. Email links may open the web origins.
 	AdditionalRedirectURLs []*url.URL
-	// FactorKey encrypts TOTP secrets; nil turns second factors off (decision 0023).
+	// FactorKey encrypts TOTP secrets; nil turns second factors off.
 	FactorKey FactorKey
 	// AnonymousSignInEnabled lets POST /anonymous create users without address or password.
 	AnonymousSignInEnabled bool
@@ -225,7 +225,7 @@ func (service *Service) SignInWithPassword(ctx context.Context, email, password 
 
 // upgradePasswordHash rehashes the password with the current parameters when its stored hash
 // was made with older ones: the password is only known at sign-in, so this is the one chance to
-// raise its cost (decision 0015). A failure is logged and does not block the sign-in, since the
+// raise its cost. A failure is logged and does not block the sign-in, since the
 // old hash still works and the next sign-in tries again.
 func (service *Service) upgradePasswordHash(ctx context.Context, storedUser StoredUser, password string) {
 	needed, err := service.dependencies.PasswordHasher.NeedsRehash(storedUser.PasswordHash)

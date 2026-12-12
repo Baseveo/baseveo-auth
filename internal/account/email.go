@@ -111,7 +111,7 @@ func (service *Service) completeVerification(ctx context.Context, used UsedOneTi
 			if stored.EmailConfirmedAt.IsZero() {
 				stored.EmailConfirmedAt = now
 			}
-			// An anonymous user who confirms an address becomes a regular one (decision 0023).
+			// An anonymous user who confirms an address becomes a regular one.
 			stored.IsAnonymous = false
 			return nil
 		}, now)

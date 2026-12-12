@@ -36,7 +36,7 @@ type Subject struct {
 	SessionID    string
 	UserMetadata map[string]json.RawMessage
 	AppMetadata  map[string]json.RawMessage
-	// AAL is the session's assurance level, aal1 or aal2 (decision 0023).
+	// AAL is the session's assurance level, aal1 or aal2.
 	AAL string
 	// Methods are the ways the user authenticated in the session, oldest first.
 	Methods     []Method
@@ -60,17 +60,17 @@ type Claims struct {
 	Email     string `json:"email"`
 	Role      string `json:"role"`
 	SessionID string `json:"session_id"`
-	// UserMetadata is written by the user, AppMetadata by service_role only (decision 0018).
+	// UserMetadata is written by the user, AppMetadata by service_role only.
 	UserMetadata map[string]json.RawMessage `json:"user_metadata"`
 	AppMetadata  map[string]json.RawMessage `json:"app_metadata"`
-	// AAL is empty in tokens issued before decision 0023, which count as aal1.
+	// AAL is empty in tokens issued before second factors existed, which count as aal1.
 	AAL         string   `json:"aal,omitempty"`
 	AMR         []Method `json:"amr,omitempty"`
 	IsAnonymous bool     `json:"is_anonymous"`
 	jwt.RegisteredClaims
 }
 
-// Issuer signs access tokens with the hybrid key of decision 0015 and verifies them against
+// Issuer signs access tokens with a hybrid Ed25519 + ML-DSA-65 key and verifies them against
 // every accepted public key.
 type Issuer struct {
 	key        *basetoken.PrivateKey

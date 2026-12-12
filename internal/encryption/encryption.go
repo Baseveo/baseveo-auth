@@ -1,5 +1,5 @@
 // Package encryption seals small secrets, such as TOTP secrets, with AES-256-GCM under a key
-// kept outside the database, so that a leaked database alone does not reveal them (decision 0023).
+// kept outside the database, so that a leaked database alone does not reveal them.
 package encryption
 
 import (

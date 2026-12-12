@@ -8,7 +8,7 @@ import (
 )
 
 // maximumMetadataBytes caps each metadata object, in compact JSON. Both objects travel in every
-// access token, which already weighs about 5 KB with its two signatures (decision 0015).
+// access token, which already weighs about 5 KB with its two signatures.
 const maximumMetadataBytes = 4096
 
 // Provider names kept in app_metadata. EmailProvider covers passwords, email links and codes;

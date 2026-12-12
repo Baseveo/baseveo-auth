@@ -40,7 +40,7 @@ const (
 	emailTimeout = 30 * time.Second
 	// oauthTimeout bounds each call to an OAuth provider, while the user's browser waits.
 	oauthTimeout = 10 * time.Second
-	// maximumConcurrentHashes caps password hashing at 4 × 64 MiB = 256 MiB (decision 0015).
+	// maximumConcurrentHashes caps password hashing at 4 × 64 MiB = 256 MiB.
 	maximumConcurrentHashes = 4
 )
 
@@ -50,7 +50,7 @@ func main() {
 	// sends back to slog.
 	slog.SetDefault(slog.New(requestid.LogHandler(slog.NewTextHandler(os.Stderr, nil))))
 	// "auth generate-signing-key" prints a new JWT_SIGNING_KEY and its JWT_PUBLIC_KEYS: OpenSSL
-	// cannot produce the hybrid keys of decision 0015.
+	// cannot produce hybrid Ed25519 + ML-DSA-65 keys.
 	if len(os.Args) == 2 && os.Args[1] == "generate-signing-key" {
 		if err := accesstoken.WriteNewKey(os.Stdout, rand.Reader); err != nil {
 			slog.Error("generate signing key", "error", err)
@@ -58,7 +58,7 @@ func main() {
 		}
 		return
 	}
-	// "auth generate-mfa-key" prints a new MFA_ENCRYPTION_KEY (decision 0023).
+	// "auth generate-mfa-key" prints a new MFA_ENCRYPTION_KEY.
 	if len(os.Args) == 2 && os.Args[1] == "generate-mfa-key" {
 		key, err := encryption.GenerateKey(rand.Reader)
 		if err != nil {

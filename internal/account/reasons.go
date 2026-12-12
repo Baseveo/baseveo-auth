@@ -1,6 +1,6 @@
 package account
 
-// ReasonError is an error with the precise reason the API reports for it (decision 0016). It
+// ReasonError is an error with the precise reason the API reports for it. It
 // unwraps to its Kind, so callers that only need the broad error keep using errors.Is on it.
 type ReasonError struct {
 	Kind    error
