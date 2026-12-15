@@ -1,5 +1,5 @@
-github.com/baseveo/baseveo-go v0.10.0 h1:pS+0N1iZAC9aGqL+NZwAtmy9cn6F8yg444KNGaQd/Gc=
-github.com/baseveo/baseveo-go v0.10.0/go.mod h1:BoUHn9lepj9wIFAouCkk2+qTYjvmatR838nSfYUJGkQ=
+github.com/baseveo/baseveo-go v0.11.0 h1:/YSY7nsHbgtHkjG66tNPwbYO7OEwWdX8XYcqib4l4Ds=
+github.com/baseveo/baseveo-go v0.11.0/go.mod h1:WviN0XgrWiDwoBWaO4IiCWESHG1OPCKiSYeAX7VJbUA=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/golang-jwt/jwt/v5 v5.4.0 h1:jJN4zDEjOuLrf58D7fEGYMrWDiGczMt+IavHmCc8lvM=
 github.com/golang-jwt/jwt/v5 v5.4.0/go.mod h1:fxCRLWMO43lRc8nhHWY6LGqRcf+1gQWArsqaEUEa5bE=
