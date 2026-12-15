@@ -54,6 +54,12 @@ var cleanupStatements = []struct {
 		DELETE FROM auth.mfa_challenges WHERE id IN (
 			SELECT id FROM auth.mfa_challenges WHERE expires_at < $1 LIMIT $2
 		)`},
+	// Their window is far shorter than the cleanup's grace. Failures of an address that is never
+	// tried again would otherwise stay forever: they are only deleted when the address is counted.
+	{"password failures", `
+		DELETE FROM auth.password_failures WHERE ctid IN (
+			SELECT ctid FROM auth.password_failures WHERE failed_at < $1 LIMIT $2
+		)`},
 }
 
 // unconfirmedUser selects, in auth.users named users, an account created before $1 that never
@@ -72,7 +78,7 @@ func (store *Store) Clean(ctx context.Context, policy cleanup.Policy) (cleanup.R
 		result  cleanup.Result
 		deleted = []*int64{
 			&result.RefreshTokens, &result.Sessions, &result.OneTimeTokens,
-			&result.OAuthFlows, &result.OAuthCodes, &result.Challenges,
+			&result.OAuthFlows, &result.OAuthCodes, &result.Challenges, &result.PasswordFailures,
 		}
 	)
 	for index, statement := range cleanupStatements {

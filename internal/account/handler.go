@@ -260,6 +260,12 @@ func (handler *Handler) token(writer http.ResponseWriter, request *http.Request)
 	}
 
 	switch {
+	case errors.Is(err, ErrTooManySignInAttempts):
+		// Counted by address, whether or not it has an account, so this reveals no account either.
+		writeRetryAfter(writer, err)
+		httperror.Write(writer, http.StatusTooManyRequests, httperror.Response{
+			Error: "rate_limited", Reason: "too_many_sign_in_attempts", Message: ErrTooManySignInAttempts.Error(),
+		})
 	case errors.Is(err, ErrInvalidCredentials):
 		// One reason for an unknown email and a wrong password: the answer reveals no account.
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{Error: "invalid_grant", Reason: "invalid_credentials", Message: err.Error()})
@@ -389,6 +395,15 @@ func (handler *Handler) verify(writer http.ResponseWriter, request *http.Request
 		writeInternalError(writer, request, err)
 	default:
 		writeJSON(writer, http.StatusOK, newSessionResponse(signedIn))
+	}
+}
+
+// writeRetryAfter tells, when err is an *AttemptLimitError, when to try again.
+func writeRetryAfter(writer http.ResponseWriter, err error) {
+	var limitError *AttemptLimitError
+	if errors.As(err, &limitError) {
+		// Rounded up, so that a client retrying on time is never refused again.
+		writer.Header().Set("Retry-After", strconv.FormatInt(int64(math.Ceil(limitError.RetryAfter.Seconds())), 10))
 	}
 }
 

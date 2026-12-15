@@ -63,7 +63,7 @@ func (store *Store) DescribeRecoveryCodes(ctx context.Context, userID string) (a
 
 // UseRecoveryCode locks the user, so that their codes are checked one after the other, then marks
 // an unused code used in one statement: of two concurrent uses, the second finds it used.
-func (store *Store) UseRecoveryCode(ctx context.Context, userID string, digest []byte, at time.Time, limit account.FactorFailureLimit) error {
+func (store *Store) UseRecoveryCode(ctx context.Context, userID string, digest []byte, at time.Time, limit account.FailureLimit) error {
 	// refusal is returned once the transaction is committed, so that the wrong code is counted.
 	var refusal error
 	err := pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {

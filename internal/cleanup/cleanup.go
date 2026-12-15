@@ -37,6 +37,8 @@ type Result struct {
 	OAuthFlows    int64
 	OAuthCodes    int64
 	Challenges    int64
+	// PasswordFailures are failed password sign-ins past their window.
+	PasswordFailures int64
 	// UnconfirmedUsers were deleted; KeptUnconfirmedUsers could not be, because rows of other
 	// tables reference them without ON DELETE CASCADE.
 	UnconfirmedUsers     int64
@@ -81,6 +83,7 @@ func (cleaner Cleaner) RunOnce(ctx context.Context) {
 			"refresh_tokens", result.RefreshTokens, "sessions", result.Sessions,
 			"one_time_tokens", result.OneTimeTokens, "oauth_flows", result.OAuthFlows,
 			"oauth_codes", result.OAuthCodes, "mfa_challenges", result.Challenges,
+			"password_failures", result.PasswordFailures,
 			"unconfirmed_users", result.UnconfirmedUsers)
 	}
 	if result.KeptUnconfirmedUsers > 0 {

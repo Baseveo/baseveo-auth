@@ -47,9 +47,9 @@ type RecoveryCodeStore interface {
 	// UseRecoveryCode marks the user's unused code with this digest used and clears the user's
 	// wrong codes, or counts a wrong code for the user and returns ErrWrongRecoveryCode. Two
 	// concurrent uses of one code cannot both succeed. When the user already has limit.Maximum
-	// wrong codes within limit.Window, it gives a *TooManyFactorAttemptsError instead and counts
+	// wrong codes within limit.Window, it gives a *AttemptLimitError instead and counts
 	// nothing.
-	UseRecoveryCode(ctx context.Context, userID string, digest []byte, at time.Time, limit FactorFailureLimit) error
+	UseRecoveryCode(ctx context.Context, userID string, digest []byte, at time.Time, limit FailureLimit) error
 }
 
 // GenerateRecoveryCodes draws new recovery codes for the caller, replacing the previous ones, and

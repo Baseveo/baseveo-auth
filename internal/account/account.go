@@ -358,4 +358,12 @@ type Store interface {
 	UseAuthCode(ctx context.Context, hash []byte, usedAt time.Time) (UsedAuthCode, error)
 	FactorStore
 	RecoveryCodeStore
+	// ReservePasswordAttempt counts a failed password sign-in for the normalized address before
+	// the password is checked, so that concurrent attempts cannot pass the limit together; the
+	// right password then clears the count. When the address already has limit.Maximum failures
+	// within limit.Window, it gives an *AttemptLimitError of ErrTooManySignInAttempts instead and
+	// counts nothing; failures older than the window are deleted.
+	ReservePasswordAttempt(ctx context.Context, email string, at time.Time, limit FailureLimit) error
+	// ClearPasswordFailures deletes the failed password sign-ins of the normalized address.
+	ClearPasswordFailures(ctx context.Context, email string) error
 }

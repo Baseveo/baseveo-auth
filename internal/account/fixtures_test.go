@@ -167,10 +167,12 @@ type memoryStore struct {
 	codeFailures map[string][]time.Time
 	// factorFailures holds, by user ID, when each wrong second factor or recovery code was tried.
 	factorFailures map[string][]time.Time
-	oauth          memoryOAuth
-	factors        map[string]*account.StoredFactor
-	challenges     map[string]*memoryChallenge
-	recoveryCodes  map[string][]*memoryRecoveryCode
+	// passwordFailures holds, by normalized address, when each failed password sign-in was tried.
+	passwordFailures map[string][]time.Time
+	oauth            memoryOAuth
+	factors          map[string]*account.StoredFactor
+	challenges       map[string]*memoryChallenge
+	recoveryCodes    map[string][]*memoryRecoveryCode
 }
 
 type memoryOneTimeToken struct {
@@ -203,16 +205,17 @@ type memoryRefreshToken struct {
 
 func newMemoryStore() *memoryStore {
 	return &memoryStore{
-		users:          map[string]account.StoredUser{},
-		sessions:       map[string]*memorySession{},
-		refreshTokens:  map[string]*memoryRefreshToken{},
-		oneTimeTokens:  map[string]*memoryOneTimeToken{},
-		codeFailures:   map[string][]time.Time{},
-		factorFailures: map[string][]time.Time{},
-		oauth:          newMemoryOAuth(),
-		factors:        map[string]*account.StoredFactor{},
-		challenges:     map[string]*memoryChallenge{},
-		recoveryCodes:  map[string][]*memoryRecoveryCode{},
+		users:            map[string]account.StoredUser{},
+		sessions:         map[string]*memorySession{},
+		refreshTokens:    map[string]*memoryRefreshToken{},
+		oneTimeTokens:    map[string]*memoryOneTimeToken{},
+		codeFailures:     map[string][]time.Time{},
+		factorFailures:   map[string][]time.Time{},
+		passwordFailures: map[string][]time.Time{},
+		oauth:            newMemoryOAuth(),
+		factors:          map[string]*account.StoredFactor{},
+		challenges:       map[string]*memoryChallenge{},
+		recoveryCodes:    map[string][]*memoryRecoveryCode{},
 	}
 }
 
@@ -564,4 +567,24 @@ func (store *memoryStore) UseOneTimeCode(_ context.Context, userID string, purpo
 	}
 	store.codeFailures[userID] = append(failures, usedAt)
 	return "", account.ErrInvalidLink
+}
+
+func (store *memoryStore) ReservePasswordAttempt(_ context.Context, email string, at time.Time, limit account.FailureLimit) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	windowStart := at.Add(-limit.Window)
+	failures := slices.DeleteFunc(store.passwordFailures[email], func(failedAt time.Time) bool { return !failedAt.After(windowStart) })
+	if len(failures) >= limit.Maximum {
+		store.passwordFailures[email] = failures
+		return &account.AttemptLimitError{Kind: account.ErrTooManySignInAttempts, RetryAfter: slices.MinFunc(failures, time.Time.Compare).Sub(windowStart)}
+	}
+	store.passwordFailures[email] = append(failures, at)
+	return nil
+}
+
+func (store *memoryStore) ClearPasswordFailures(_ context.Context, email string) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	delete(store.passwordFailures, email)
+	return nil
 }

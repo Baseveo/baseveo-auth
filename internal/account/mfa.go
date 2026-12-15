@@ -33,32 +33,11 @@ const (
 
 // factorFailureLimit bounds the wrong codes of one user across challenges and recovery codes:
 // without it, opening new challenges would allow five more guesses each time.
-var factorFailureLimit = FactorFailureLimit{Maximum: 10, Window: 15 * time.Minute}
+var factorFailureLimit = FailureLimit{Maximum: 10, Window: 15 * time.Minute}
 
-// FactorFailureLimit bounds the wrong second factor and recovery codes of a user.
-type FactorFailureLimit struct {
-	// Maximum wrong codes within Window make every code of the user refused, a right one
-	// included, until the oldest of them leaves the window.
-	Maximum int
-	Window  time.Duration
-}
-
-// ErrTooManyFactorAttempts is the kind of every TooManyFactorAttemptsError.
+// ErrTooManyFactorAttempts is the kind of the AttemptLimitError of second factor and recovery
+// codes.
 var ErrTooManyFactorAttempts = errors.New("too many wrong second factor codes for this account: try again later")
-
-// TooManyFactorAttemptsError refuses every second factor and recovery code of a user who reached
-// the limit of wrong codes, a right one included, so that the answer never tells which guess was
-// right.
-type TooManyFactorAttemptsError struct {
-	// RetryAfter is how long until the oldest wrong code in the window leaves it.
-	RetryAfter time.Duration
-}
-
-func (limitError *TooManyFactorAttemptsError) Error() string {
-	return ErrTooManyFactorAttempts.Error()
-}
-
-func (limitError *TooManyFactorAttemptsError) Unwrap() error { return ErrTooManyFactorAttempts }
 
 // Errors of second factors.
 var (
@@ -175,8 +154,8 @@ type FactorStore interface {
 	// user, factor or session, gives ErrUnknownChallenge; one that is expired, used, or has had
 	// maximumAttempts wrong codes gives ErrChallengeExpired, ErrChallengeUsed or
 	// ErrChallengeExhausted. When the user already has limit.Maximum wrong codes within
-	// limit.Window, it gives a *TooManyFactorAttemptsError instead and counts nothing.
-	VerifyChallenge(ctx context.Context, attempt ChallengeAttempt, maximumAttempts int, limit FactorFailureLimit, check CodeCheck) (Factor, error)
+	// limit.Window, it gives a *AttemptLimitError instead and counts nothing.
+	VerifyChallenge(ctx context.Context, attempt ChallengeAttempt, maximumAttempts int, limit FailureLimit, check CodeCheck) (Factor, error)
 }
 
 // FactorKey encrypts TOTP secrets and digests recovery codes; encryption.Key implements it.

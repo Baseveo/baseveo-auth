@@ -2,9 +2,7 @@ package account
 
 import (
 	"errors"
-	"math"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
@@ -107,11 +105,7 @@ func writeFactorError(writer http.ResponseWriter, err error) bool {
 // writeTooManyFactorAttempts answers a code refused by the per-user limit of wrong codes. Only
 // the holder of a session of this user can see it.
 func writeTooManyFactorAttempts(writer http.ResponseWriter, err error) {
-	var limitError *TooManyFactorAttemptsError
-	if errors.As(err, &limitError) {
-		// Rounded up, so that a client retrying on time is never refused again.
-		writer.Header().Set("Retry-After", strconv.FormatInt(int64(math.Ceil(limitError.RetryAfter.Seconds())), 10))
-	}
+	writeRetryAfter(writer, err)
 	httperror.Write(writer, http.StatusTooManyRequests, httperror.Response{
 		Error: "rate_limited", Reason: "too_many_factor_attempts", Parameter: "code", Message: ErrTooManyFactorAttempts.Error(),
 	})

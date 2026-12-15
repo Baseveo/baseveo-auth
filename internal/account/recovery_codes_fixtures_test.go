@@ -53,7 +53,7 @@ func (store *memoryStore) DescribeRecoveryCodes(_ context.Context, userID string
 	return codes, nil
 }
 
-func (store *memoryStore) UseRecoveryCode(_ context.Context, userID string, digest []byte, at time.Time, limit account.FactorFailureLimit) error {
+func (store *memoryStore) UseRecoveryCode(_ context.Context, userID string, digest []byte, at time.Time, limit account.FailureLimit) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	if _, found := store.users[userID]; !found {

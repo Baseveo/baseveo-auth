@@ -117,7 +117,7 @@ func (store *memoryStore) CreateChallenge(_ context.Context, challenge account.N
 	return account.Challenge{ID: id, ExpiresAt: challenge.ExpiresAt}, nil
 }
 
-func (store *memoryStore) VerifyChallenge(_ context.Context, attempt account.ChallengeAttempt, maximumAttempts int, limit account.FactorFailureLimit, check account.CodeCheck) (account.Factor, error) {
+func (store *memoryStore) VerifyChallenge(_ context.Context, attempt account.ChallengeAttempt, maximumAttempts int, limit account.FailureLimit, check account.CodeCheck) (account.Factor, error) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	if _, found := store.users[attempt.UserID]; !found {
@@ -160,12 +160,12 @@ func (store *memoryStore) VerifyChallenge(_ context.Context, attempt account.Cha
 
 // checkFactorFailures drops the user's wrong codes older than the window, then refuses when the
 // remaining ones reach the limit, as the Postgres store does. The caller holds the mutex.
-func (store *memoryStore) checkFactorFailures(userID string, at time.Time, limit account.FactorFailureLimit) error {
+func (store *memoryStore) checkFactorFailures(userID string, at time.Time, limit account.FailureLimit) error {
 	windowStart := at.Add(-limit.Window)
 	failures := slices.DeleteFunc(store.factorFailures[userID], func(failedAt time.Time) bool { return !failedAt.After(windowStart) })
 	store.factorFailures[userID] = failures
 	if len(failures) >= limit.Maximum {
-		return &account.TooManyFactorAttemptsError{RetryAfter: slices.MinFunc(failures, time.Time.Compare).Sub(windowStart)}
+		return &account.AttemptLimitError{Kind: account.ErrTooManyFactorAttempts, RetryAfter: slices.MinFunc(failures, time.Time.Compare).Sub(windowStart)}
 	}
 	return nil
 }
