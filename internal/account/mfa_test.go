@@ -373,7 +373,7 @@ func TestSettingsTellWhetherSecondFactorsAreOn(t *testing.T) {
 
 	recorder := client.send(http.MethodGet, "/settings", "", "")
 
-	assert.JSONEq(t, `{"providers":["email"],"email_enabled":false,"email_confirmation_required":false,"mfa_enabled":true,"anonymous_sign_in_enabled":true,"password_min_length":15}`, recorder.Body.String())
+	assert.JSONEq(t, `{"providers":["email"],"signup_enabled":true,"email_enabled":false,"email_confirmation_required":false,"mfa_enabled":true,"anonymous_sign_in_enabled":true,"password_min_length":15}`, recorder.Body.String())
 }
 
 func TestAnAdministratorCanRemoveTheFactorOfAUserWhoLostTheirDevice(t *testing.T) {

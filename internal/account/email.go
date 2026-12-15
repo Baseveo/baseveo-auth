@@ -193,8 +193,8 @@ func (service *Service) claimAddress(ctx context.Context, user User, lockOutEarl
 }
 
 // RequestMagicLink emails a sign-in link and code. With createUser, an unknown address gets a
-// new account without a password, with data as its user_metadata; without it, an unknown
-// address gets nothing. It returns nil either way, so that callers learn nothing about which
+// new account without a password, with data as its user_metadata; without it, or when sign-up
+// is disabled, an unknown address gets nothing. It returns nil either way, so that callers learn nothing about which
 // accounts exist. redirectTo, when not empty, is the page the link opens instead of SITE_URL
 // (see emailRedirect).
 func (service *Service) RequestMagicLink(ctx context.Context, email string, createUser bool, data Metadata, redirectTo string) error {
@@ -215,7 +215,7 @@ func (service *Service) RequestMagicLink(ctx context.Context, email string, crea
 
 	storedUser, err := service.dependencies.Store.FindUserByEmail(ctx, normalizedEmail)
 	switch {
-	case errors.Is(err, ErrUserNotFound) && !createUser:
+	case errors.Is(err, ErrUserNotFound) && (!createUser || service.dependencies.SignUpDisabled):
 		return nil
 	case errors.Is(err, ErrUserNotFound):
 		user, err := service.createPasswordlessUser(ctx, NewUser{Email: normalizedEmail, UserMetadata: data, Provider: EmailProvider})

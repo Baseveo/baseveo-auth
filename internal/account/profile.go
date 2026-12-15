@@ -297,7 +297,9 @@ func emailChangeConfirmer(stored StoredUser, address string) (string, error) {
 // Settings are what an application needs to show the right sign-in options.
 type Settings struct {
 	// Providers lists EmailProvider then the configured OAuth providers.
-	Providers                 []string
+	Providers []string
+	// SignUpEnabled tells an application whether to show a sign-up form.
+	SignUpEnabled             bool
 	EmailEnabled              bool
 	EmailConfirmationRequired bool
 	MFAEnabled                bool
@@ -310,6 +312,7 @@ type Settings struct {
 func (service *Service) Settings() Settings {
 	return Settings{
 		Providers:                 append([]string{EmailProvider}, service.OAuthProviderNames()...),
+		SignUpEnabled:             !service.dependencies.SignUpDisabled,
 		EmailEnabled:              service.dependencies.Mailer != nil,
 		EmailConfirmationRequired: service.dependencies.EmailConfirmationRequired,
 		MFAEnabled:                service.MFAEnabled(),
