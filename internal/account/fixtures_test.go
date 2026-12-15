@@ -187,10 +187,11 @@ type memoryOneTimeToken struct {
 }
 
 type memorySession struct {
-	userID  string
-	revoked bool
-	aal     string
-	methods []account.AuthenticationMethod
+	userID            string
+	revoked           bool
+	aal               string
+	methods           []account.AuthenticationMethod
+	reauthenticatedAt time.Time
 }
 
 func (session *memorySession) describe(id string) account.Session {
@@ -389,7 +390,8 @@ func (store *memoryStore) StartSession(_ context.Context, newSession account.New
 	sessionID := store.newID()
 	session := &memorySession{
 		userID: newSession.UserID, aal: account.AAL1,
-		methods: []account.AuthenticationMethod{{Method: newSession.Method, Timestamp: newSession.CreatedAt}},
+		methods:           []account.AuthenticationMethod{{Method: newSession.Method, Timestamp: newSession.CreatedAt}},
+		reauthenticatedAt: newSession.ReauthenticatedAt,
 	}
 	store.sessions[sessionID] = session
 	return session.describe(sessionID), nil
@@ -404,7 +406,19 @@ func (store *memoryStore) ElevateSession(_ context.Context, sessionID string, me
 	}
 	session.aal = account.AAL2
 	session.methods = append(session.methods, method)
+	session.reauthenticatedAt = method.Timestamp
 	return session.describe(sessionID), nil
+}
+
+func (store *memoryStore) UseReauthentication(_ context.Context, userID, sessionID string, notBefore time.Time) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	session, found := store.sessions[sessionID]
+	if !found || session.revoked || session.userID != userID || session.reauthenticatedAt.IsZero() || session.reauthenticatedAt.Before(notBefore) {
+		return account.ErrReauthenticationNeeded
+	}
+	session.reauthenticatedAt = time.Time{}
+	return nil
 }
 
 func (store *memoryStore) SaveRefreshToken(_ context.Context, token account.NewRefreshToken) error {
@@ -508,6 +522,20 @@ func (store *memoryStore) SaveOneTimeToken(_ context.Context, token account.NewO
 			delete(store.oneTimeTokens, hash)
 		}
 	}
+	store.oneTimeTokens[hex.EncodeToString(token.Hash)] = &memoryOneTimeToken{
+		userID:    token.UserID,
+		purpose:   token.Purpose,
+		email:     token.Email,
+		codeHash:  hex.EncodeToString(token.CodeHash),
+		createdAt: token.CreatedAt,
+		expiresAt: token.ExpiresAt,
+	}
+	return nil
+}
+
+func (store *memoryStore) AddOneTimeToken(_ context.Context, token account.NewOneTimeToken) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
 	store.oneTimeTokens[hex.EncodeToString(token.Hash)] = &memoryOneTimeToken{
 		userID:    token.UserID,
 		purpose:   token.Purpose,

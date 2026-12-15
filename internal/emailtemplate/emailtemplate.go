@@ -31,14 +31,20 @@ const (
 	MagicLink Kind = "magic_link"
 	// EmailChange goes to the new address of an email change, which it confirms.
 	EmailChange Kind = "email_change"
+	// EmailChangeCurrent goes to the current address of a secure email change, which must
+	// confirm it too.
+	EmailChangeCurrent Kind = "email_change_current"
 	// Invite lets an invited user create their account.
 	Invite Kind = "invite"
 	// EmailChangeNotice warns the current address of an email change; it carries no link.
 	EmailChangeNotice Kind = "email_change_notice"
+	// Reauthentication carries the code a signed-in user sends to change their password or
+	// address; it carries no link.
+	Reauthentication Kind = "reauthentication"
 )
 
 // Kinds lists every kind, in the order documentation and errors present them.
-var Kinds = []Kind{Confirmation, Recovery, MagicLink, EmailChange, Invite, EmailChangeNotice}
+var Kinds = []Kind{Confirmation, Recovery, MagicLink, EmailChange, Invite, EmailChangeNotice, Reauthentication, EmailChangeCurrent}
 
 // carriesLink reports whether emails of this kind carry a link and a code, which their text must
 // show: without them, the email is of no use to its recipient.
@@ -51,9 +57,9 @@ type Data struct {
 	// Email is the account's address: the recipient, except for EmailChange, which goes to
 	// NewEmail. It is empty for an anonymous user who confirms their first address.
 	Email string
-	// NewEmail is the requested address, for EmailChange and EmailChangeNotice.
+	// NewEmail is the requested address, for EmailChange, EmailChangeCurrent and EmailChangeNotice.
 	NewEmail string
-	// Link opens the application with the token; empty for EmailChangeNotice.
+	// Link opens the application with the token; empty for EmailChangeNotice and Reauthentication.
 	Link string
 	// Code is the six-digit code, to type instead of opening the link; empty for EmailChangeNotice.
 	Code string

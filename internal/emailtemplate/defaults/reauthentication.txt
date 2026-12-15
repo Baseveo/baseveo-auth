@@ -1,0 +1,3 @@
+Someone signed in to your account asked to change its password or email address. To confirm it is you, enter this code: {{.Code}}
+
+The code works once, only in the session that asked for it, and expires in 5 minutes. If you did not ask for it, reset your password: this ends every other session.

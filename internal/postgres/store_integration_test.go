@@ -612,3 +612,135 @@ func TestReplacePasswordHashKeepsAPasswordChangedMeanwhile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "new password hash", found.PasswordHash)
 }
+
+func TestAReauthenticationCodeIsStoredAndUsedOnce(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	tokenSum := sha256.Sum256([]byte("unused link of a reauthentication code"))
+	err := store.SaveOneTimeToken(t.Context(), account.NewOneTimeToken{
+		Hash: tokenSum[:], CodeHash: codeHash("314159"), UserID: user.ID, Purpose: account.PurposeReauthentication,
+		Email: user.Email, CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute),
+	}, now.Add(-time.Minute))
+	require.NoError(t, err)
+	_, err = store.UseOneTimeCode(t.Context(), user.ID, account.PurposeReauthentication, codeHash("314159"), now.Add(time.Minute), codeLimits)
+	require.NoError(t, err)
+
+	_, err = store.UseOneTimeCode(t.Context(), user.ID, account.PurposeReauthentication, codeHash("314159"), now.Add(time.Minute), codeLimits)
+
+	assert.ErrorIs(t, err, account.ErrInvalidLink)
+}
+
+func TestUseReauthenticationAcceptsOnlyAFreshProofOfThisOpenSession(t *testing.T) {
+	tests := []struct {
+		name string
+		// prove makes, or not, a proof for the session that UseReauthentication then gets, and
+		// returns that session's ID.
+		prove     func(t *testing.T, store *postgres.Store, userID, sessionID string) string
+		notBefore time.Time
+		wantErr   error
+	}{
+		{name: "second factor verified in the session", notBefore: now.Add(-5 * time.Minute), prove: elevate},
+		{name: "session opened with a proof", notBefore: now.Add(-5 * time.Minute), prove: func(t *testing.T, store *postgres.Store, userID, _ string) string {
+			session, err := store.StartSession(t.Context(), account.NewSession{UserID: userID, CreatedAt: now, Method: account.MethodMagicLink, ReauthenticatedAt: now})
+			require.NoError(t, err)
+			return session.ID
+		}},
+		{name: "no proof", notBefore: now.Add(-5 * time.Minute), wantErr: account.ErrReauthenticationNeeded, prove: func(_ *testing.T, _ *postgres.Store, _, sessionID string) string {
+			return sessionID
+		}},
+		{name: "proof older than the window", notBefore: now.Add(time.Second), wantErr: account.ErrReauthenticationNeeded, prove: elevate},
+		{name: "proof of another session", notBefore: now.Add(-5 * time.Minute), wantErr: account.ErrReauthenticationNeeded, prove: func(t *testing.T, store *postgres.Store, userID, sessionID string) string {
+			elevate(t, store, userID, sessionID)
+			return startSession(t, store, userID)
+		}},
+		{name: "proof of a revoked session", notBefore: now.Add(-5 * time.Minute), wantErr: account.ErrReauthenticationNeeded, prove: func(t *testing.T, store *postgres.Store, userID, sessionID string) string {
+			elevate(t, store, userID, sessionID)
+			require.NoError(t, store.RevokeSession(t.Context(), sessionID, now))
+			return sessionID
+		}},
+		{name: "session ID that is not one", notBefore: now.Add(-5 * time.Minute), wantErr: account.ErrReauthenticationNeeded, prove: func(_ *testing.T, _ *postgres.Store, _, _ string) string {
+			return "not-a-session"
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store := newStore(t)
+			user, sessionID := createUserWithSession(t, store)
+			usedSessionID := test.prove(t, store, user.ID, sessionID)
+
+			err := store.UseReauthentication(t.Context(), user.ID, usedSessionID, test.notBefore)
+
+			if test.wantErr == nil {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, test.wantErr)
+		})
+	}
+}
+
+// elevate verifies a second factor in the session at now, which records a fresh proof.
+func elevate(t *testing.T, store *postgres.Store, _, sessionID string) string {
+	t.Helper()
+	_, err := store.ElevateSession(t.Context(), sessionID, account.AuthenticationMethod{Method: account.MethodTOTP, Timestamp: now})
+	require.NoError(t, err)
+	return sessionID
+}
+
+func TestASessionProofIsUsedOnce(t *testing.T) {
+	store := newStore(t)
+	user, sessionID := createUserWithSession(t, store)
+	elevate(t, store, user.ID, sessionID)
+	require.NoError(t, store.UseReauthentication(t.Context(), user.ID, sessionID, now.Add(-5*time.Minute)))
+
+	err := store.UseReauthentication(t.Context(), user.ID, sessionID, now.Add(-5*time.Minute))
+
+	assert.ErrorIs(t, err, account.ErrReauthenticationNeeded)
+}
+
+func TestAnAddedTokenWorksNextToTheSavedOne(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	toNew := saveOneTimeToken(t, store, user.ID, account.PurposeEmailChange, "to the new address", now)
+	toCurrent := sha256.Sum256([]byte("to the current address"))
+	require.NoError(t, store.AddOneTimeToken(t.Context(), account.NewOneTimeToken{
+		Hash: toCurrent[:], UserID: user.ID, Purpose: account.PurposeEmailChange, Email: user.Email, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+	}))
+
+	_, newErr := store.UseOneTimeToken(t.Context(), toNew, account.PurposeEmailChange, now)
+	used, currentErr := store.UseOneTimeToken(t.Context(), toCurrent[:], account.PurposeEmailChange, now)
+
+	require.NoError(t, newErr)
+	require.NoError(t, currentErr)
+	assert.Equal(t, user.Email, used.Email)
+}
+
+func TestTheNextSavedTokenReplacesTheAddedOneToo(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	saveOneTimeToken(t, store, user.ID, account.PurposeEmailChange, "earlier, to the new address", now)
+	added := sha256.Sum256([]byte("earlier, to the current address"))
+	require.NoError(t, store.AddOneTimeToken(t.Context(), account.NewOneTimeToken{
+		Hash: added[:], UserID: user.ID, Purpose: account.PurposeEmailChange, Email: user.Email, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+	}))
+	saveOneTimeToken(t, store, user.ID, account.PurposeEmailChange, "later", now.Add(2*time.Minute))
+
+	_, err := store.UseOneTimeToken(t.Context(), added[:], account.PurposeEmailChange, now.Add(2*time.Minute))
+
+	assert.ErrorIs(t, err, account.ErrUnknownLink)
+}
+
+func TestUpdateUserRecordsWhichAddressConfirmedAnEmailChange(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+
+	_, err := store.UpdateUser(t.Context(), user.ID, func(stored *account.StoredUser) error {
+		stored.NewEmail, stored.EmailChangeConfirmedBy = "alice@new.example.com", account.NewAddress
+		return nil
+	}, now)
+
+	require.NoError(t, err)
+	found, err := store.FindUserByEmail(t.Context(), user.Email)
+	require.NoError(t, err)
+	assert.Equal(t, account.NewAddress, found.EmailChangeConfirmedBy)
+}

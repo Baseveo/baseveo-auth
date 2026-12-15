@@ -15,9 +15,10 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `POST /token?grant_type=refresh_token` | `{"refresh_token"}` | 200 and a new session |
 | `POST /token?grant_type=pkce` | `{"auth_code", "code_verifier"}` | 200 and a session, after an OAuth sign-in |
 | `GET /user` | `Authorization: Bearer <access_token>` header | 200 and the user |
-| `PUT /user` | `Authorization: Bearer <access_token>` header, `{"password", "email", "data", "redirect_to"}`, at least one of the first three | 200 and the user; see "Profile" |
+| `PUT /user` | `Authorization: Bearer <access_token>` header, `{"password", "email", "data", "redirect_to", "current_password", "nonce"}`, at least one of the first three | 200 and the user; see "Profile" |
+| `POST /reauthenticate` | `Authorization: Bearer <access_token>` header | 202; emails a code to the user's address, for the `nonce` of `PUT /user` from the same session; see "Profile" |
 | `POST /logout?scope=local` | `Authorization: Bearer <access_token>` header; `scope` is `local` (default), `global` or `others` | 204 |
-| `POST /verify` | `{"type", "token"}` or `{"type", "email", "code"}`; `type` is `signup`, `recovery`, `magiclink`, `email_change` or `invite` | 200 and a session |
+| `POST /verify` | `{"type", "token"}` or `{"type", "email", "code"}`; `type` is `signup`, `recovery`, `magiclink`, `email_change` or `invite` | 200 and a session; 200 and `{"message"}`, without a session, for the first of the two confirmations of a secure email change |
 | `POST /resend` | `{"email", "redirect_to"}` | 202, whether or not an email is sent |
 | `POST /recover` | `{"email", "redirect_to"}` | 202, whether or not an email is sent |
 | `POST /otp` | `{"email", "create_user", "data", "redirect_to"}`; `create_user` is `true` by default, `data` becomes the `user_metadata` of a created account | 202, whether or not an email is sent |
@@ -62,11 +63,11 @@ A new password or a ban closes all sessions. While the ban lasts, sign-in answer
 - `signup` (creates the user with `password`, unconfirmed);
 - `invite` (creates the user without a password);
 - `magiclink` or `recovery` (the user must exist, otherwise 404 `user_not_found`);
-- `email_change` (with `new_email`).
+- `email_change` (with `new_email`): the link changes the address alone, even with secure email change, since the administrator stands in for the current address.
 
 It requires `SITE_URL` (otherwise 503 `links_disabled`), not SMTP, and does not limit the number of links.
 
-`POST /invite` creates a user without a password and sends them an invitation link. The link confirms the address and opens a session, and the user then chooses a password through `PUT /user`. An address already registered answers 409 `email_taken`.
+`POST /invite` creates a user without a password and sends them an invitation link. The link confirms the address and opens a session, and the user then chooses a password through `PUT /user`: the link counts as the fresh proof that a password needs (see "Profile"), for 5 minutes. An address already registered answers 409 `email_taken`.
 
 Access tokens are signed twice, with ML-DSA-65 and Ed25519, and are only valid if both signatures are: `alg` is `baseveo-ML-DSA-65-Ed25519` and `kid` names the key. A token weighs about 5 KB. Third parties can verify tokens with `baseveo-go`'s `accesstoken` package and the JWKS keys, published with type `AKP` (ML-DSA-65 then Ed25519 key in `pub`).
 
@@ -82,9 +83,17 @@ Besides identity and metadata, the access token carries `aal` (`aal1` or `aal2`)
 
 - **`data`** is merged into `user_metadata`: a key sent replaces the key of the same name, a key set to `null` is removed, the others stay. The result must not exceed 1 KiB in compact JSON (`metadata_too_large`); `app_metadata` must not exceed 512 bytes, its `provider` and `providers` keys included. Both travel in every access token, which must fit in a proxy's 8 KB header line: see "Metadata in policies".
 - **`password`** closes the other sessions and cancels a pending email change: that is how a stolen account is taken back.
-- **`email`** requests an email change, which only the link sent to the new address confirms. A notice goes to the old address; it advises changing the password, which cancels the change. The response gives the pending address in `new_email`, and it is the same whether or not the new address is free. If the address is taken at confirmation time, `POST /verify` answers 409 `email_taken`. The email's code is verified with `type` `email_change` and the account's current address, which the application knows. A second request within the minute answers 429 `rate_limited` (reason `email_sent_recently`, `Retry-After` header). Without SMTP, the request answers 503 `email_disabled`.
+- **`email`** requests an email change. With secure email change (`SECURE_EMAIL_CHANGE_ENABLED`, on by default), a link goes to each address, and the address changes once both are used, in either order: the first answers 200 with `{"message"}` and no session, the second answers with a session as usual. Each link warns that a change the user did not ask for is cancelled by changing the password. With `SECURE_EMAIL_CHANGE_ENABLED=false`, only the link sent to the new address confirms the change, and a notice goes to the old address; it advises changing the password, which cancels the change. A new request starts over: a confirmation of an earlier one no longer counts. The response gives the pending address in `new_email`, and it is the same whether or not the new address is free. If the address is taken at confirmation time, `POST /verify` answers 409 `email_taken`. The email's code is verified with `type` `email_change` and the account's current address, which the application knows. A second request within the minute answers 429 `rate_limited` (reason `email_sent_recently`, `Retry-After` header). Without SMTP, the request answers 503 `email_disabled`.
 
-As soon as a user has a verified factor, `password` and `email` require an `aal2` session (403 `insufficient_aal` otherwise): a stolen password is not enough to take over the account. An anonymous user can only choose a password after confirming an address (422 `anonymous_user`).
+As soon as a user has a verified factor, `password` and `email` require an `aal2` session (403 `insufficient_aal` otherwise): a stolen password is not enough to take over the account.
+
+`password` and `email` also require a fresh proof of identity, given for this change in this session, however recent the session: a stolen access token, or a session taken over on an unlocked device, must not be enough to lock the owner out. The proof is one of:
+
+- `current_password`, sent with the change, for users who have a password. A wrong one answers 400 `reauthentication_not_valid` (`parameter` `current_password`) and counts as a failed sign-in of the address: 10 within 15 minutes give 429 `rate_limited` (reason `too_many_sign_in_attempts`, `Retry-After`), for sign-ins too.
+- `nonce`: the six-digit code that `POST /reauthenticate` emails to the current address, for users without a password (OAuth, email links). It only works in the session that asked for it, once, within 5 minutes. At most one email per minute (429 `rate_limited`, reason `email_sent_recently`, beyond). A wrong, used or expired code answers 400 `reauthentication_not_valid` (`parameter` `nonce`) and counts as a wrong email code (see "Emails"). `POST /reauthenticate` answers 503 `email_disabled` without SMTP and 422 `anonymous_user` for an anonymous user.
+- A proof the session itself made less than 5 minutes ago: a second factor or recovery code verified in it (a new challenge, not the aal2 the session already had), or the password recovery or invitation link or code that opened it. It covers one change; a refused field does not use it.
+
+Without a proof, `PUT /user` answers 401 `reauthentication_needed`, with `expected` `["current_password", "nonce"]`. `data` alone needs none, nor does an anonymous user giving their first address and then, in the session that confirmed it, a password. Administration routes (`service_role`) need none. An anonymous user can only choose a password after confirming an address (422 `anonymous_user`).
 
 ## Second factor
 
@@ -114,7 +123,7 @@ A code has 10 characters of Crockford's base32 (50 bits): hyphens, spaces and ca
 
 With `ANONYMOUS_SIGN_IN_ENABLED=true`, `POST /anonymous` creates a user without an address or password and opens a session for them (otherwise 403 `anonymous_sign_in_disabled`). Their `email` is `null`, `is_anonymous` is `true` and `app_metadata.provider` is `anonymous`; their Postgres role stays `authenticated`, and an RLS policy tells anonymous users apart with `baseveo.is_anonymous()`.
 
-To keep their data when signing up, the user sends `PUT /user` with `email`: a confirmation link goes to that address, without a notice since there is no old address. The link (`POST /verify`, `type` `email_change`, with `token`) sets the address, confirms it, sets `is_anonymous` to `false` and adds `email` to `providers`. The account keeps its ID, and therefore its rows. The user then chooses a password through `PUT /user`. Without SMTP, conversion answers 503 `email_disabled`; `PUT /admin/users/{id}` with `email` converts immediately.
+To keep their data when signing up, the user sends `PUT /user` with `email`: a confirmation link goes to that address, without a notice since there is no old address. The link (`POST /verify`, `type` `email_change`, with `token`) sets the address, confirms it, sets `is_anonymous` to `false` and adds `email` to `providers`. The account keeps its ID, and therefore its rows. The user then chooses a password through `PUT /user`, from the session the link opened and within 5 minutes, without another proof (see "Profile"). Without SMTP, conversion answers 503 `email_disabled`; `PUT /admin/users/{id}` with `email` converts immediately.
 
 The gateway's rate limit slows mass creation. No anonymous account is purged automatically: `GET /admin/users?anonymous=true` lists them to do it.
 
@@ -151,7 +160,7 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 
 Password rules follow NIST SP 800-63B: length first, no composition rules. The minimum length is 15 characters by default, what NIST asks of a password that is the only factor; `PASSWORD_MIN_LENGTH` lowers it to 8 at least, NIST's minimum for a password used with a second factor, for applications that cannot impose 15 characters. The list of common passwords is embedded (`internal/password/common_passwords.txt.gz`, about 477,000 entries, decompressed on the first check): no password, nor any part of its hash, leaves the service. It comes from SecLists' "1 million" list (MIT license, see `common_passwords.LICENSE`), reduced to entries of 8 characters or more, in lowercase; the comparison ignores case.
 
-Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `no_verified_factor` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `forbidden`, `user_not_found` and `internal_error`.
+Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `reauthentication_needed` (401), `reauthentication_not_valid`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `no_verified_factor` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `forbidden`, `user_not_found` and `internal_error`.
 
 A reason is only precise if it reveals nothing about other accounts: a link, a refresh token or an authorization code are random secrets that only their holder can present, whereas an address and a six-digit code can be guessed. The one exception is `too_many_code_attempts`: it tells that someone has been guessing codes, but only to a caller who already knows the address and sends codes for it.
 
@@ -187,16 +196,16 @@ Emails are in plain text and in English by default. To change them, point `EMAIL
 - `<kind>.txt`: the plain-text content;
 - `<kind>.html`: optional, an HTML version, sent along with the text (`multipart/alternative`); it requires `<kind>.txt`, which mail clients that do not show HTML display instead.
 
-`<kind>` is `confirmation` (sign-up), `recovery` (`POST /recover`), `magic_link` (`POST /otp`), `email_change` (sent to the new address), `invite` (`POST /invite`) or `email_change_notice` (sent to the current address during an email change, without a link). A missing file keeps the built-in one, which [`internal/emailtemplate/defaults`](internal/emailtemplate/defaults) holds and which can be copied as a starting point.
+`<kind>` is `confirmation` (sign-up), `recovery` (`POST /recover`), `magic_link` (`POST /otp`), `email_change` (sent to the new address), `invite` (`POST /invite`), `email_change_notice` (sent to the current address during an email change without secure email change, without a link), `reauthentication` (`POST /reauthenticate`, with a code and without a link) or `email_change_current` (sent to the current address during a secure email change, which it confirms too). A missing file keeps the built-in one, which [`internal/emailtemplate/defaults`](internal/emailtemplate/defaults) holds and which can be copied as a starting point.
 
 Files are Go templates ([`text/template`](https://pkg.go.dev/text/template) for the subject and text, [`html/template`](https://pkg.go.dev/html/template) for HTML, which escapes what it inserts). They can show:
 
 | Value | Content |
 | --- | --- |
-| `{{.Link}}` | Link that opens `SITE_URL`, or the request's `redirect_to`, with the token; empty in `email_change_notice` |
+| `{{.Link}}` | Link that opens `SITE_URL`, or the request's `redirect_to`, with the token; empty in `email_change_notice` and `reauthentication` |
 | `{{.Code}}` | 6-digit code; empty in `email_change_notice` |
 | `{{.Email}}` | Address of the account; for `email_change`, the current address (empty for an anonymous user) |
-| `{{.NewEmail}}` | Requested address, in `email_change` and `email_change_notice` |
+| `{{.NewEmail}}` | Requested address, in `email_change`, `email_change_current` and `email_change_notice` |
 | `{{.SiteURL}}` | `SITE_URL` |
 
 The service checks the templates at startup and refuses to start on an unknown file name, a syntax error, an unknown value, an empty subject or one on several lines, or an email with a link whose text shows neither `{{.Link}}` nor `{{.Code}}`. Names starting with a dot are ignored. `user_metadata` is not available: a stranger could otherwise write the text of an email sent to someone else's address.
@@ -293,6 +302,7 @@ On first sign-in, an existing account with the same address receives the provide
 | `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets and keys the digests of recovery codes; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
 | `ANONYMOUS_SIGN_IN_ENABLED` | `false` | `true` opens `POST /anonymous` |
 | `UNCONFIRMED_USER_RETENTION` | `0`: kept | How long an account that never confirmed its address nor signed in is kept, see "Cleanup"; at least `24h`, for example `168h` |
+| `SECURE_EMAIL_CHANGE_ENABLED` | `true` | Both the current and the new address confirm an email change; `false` lets the new address confirm it alone, with a notice to the current one. See "Profile" |
 | `PASSWORD_MIN_LENGTH` | `15` | Fewest characters a password may have, from 8 to 64. Below 15, NIST SP 800-63B expects a second factor; `GET /settings` returns the value so that sign-up forms can show it |
 | `PORT` | `8001` | Listening port |
 

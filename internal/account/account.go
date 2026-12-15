@@ -73,6 +73,16 @@ const (
 	PurposeMagicLink         Purpose = "magic_link"
 	PurposeEmailChange       Purpose = "email_change"
 	PurposeInvite            Purpose = "invite"
+	// PurposeReauthentication codes let a signed-in user prove it is them before a sensitive
+	// change; they are sent without a link, and only work in the session that asked for them.
+	PurposeReauthentication Purpose = "reauthentication"
+)
+
+// The addresses of a secure email change, as stored in auth.users.email_change_confirmed_by:
+// both must confirm the change.
+const (
+	CurrentAddress = "current_address"
+	NewAddress     = "new_address"
 )
 
 // Errors a Store returns when using a refresh token.
@@ -153,6 +163,9 @@ type NewSession struct {
 	UserID    string
 	CreatedAt time.Time
 	Method    string
+	// ReauthenticatedAt, when not zero, records a fresh proof with the session, as a password
+	// recovery link gives: it lets the session change the password once.
+	ReauthenticatedAt time.Time
 }
 
 // bannedAt reports whether the user is banned at now.
@@ -165,6 +178,9 @@ type StoredUser struct {
 	User
 	// PasswordHash is empty for a user who signs in only with email links.
 	PasswordHash string
+	// EmailChangeConfirmedBy is CurrentAddress or NewAddress once one of the two addresses has
+	// confirmed a secure email change to NewEmail, and empty otherwise.
+	EmailChangeConfirmedBy string
 }
 
 // NewUser holds what is needed to register a user. Email is already normalised.
@@ -191,7 +207,8 @@ type NewOneTimeToken struct {
 	CodeHash []byte
 	UserID   string
 	Purpose  Purpose
-	// Email is the address an email_change token confirms; empty for the other purposes.
+	// Email is the address the token was sent to; for an email_change token, the address it
+	// confirms.
 	Email     string
 	CreatedAt time.Time
 	ExpiresAt time.Time
@@ -200,7 +217,8 @@ type NewOneTimeToken struct {
 // UsedOneTimeToken describes a one-time token that was just marked as used.
 type UsedOneTimeToken struct {
 	UserID string
-	// Email is the address an email_change token confirms; empty for the other purposes.
+	// Email is the address the token was sent to; for an email_change token, the address it
+	// confirms.
 	Email string
 }
 
@@ -286,9 +304,9 @@ type Store interface {
 	FindUserByID(ctx context.Context, id string) (User, error)
 	// UpdateUser reads the user, lets change modify it, and writes it back with updatedAt, all in
 	// one transaction, so that concurrent updates cannot undo each other. change may set Email,
-	// NewEmail, PasswordHash, EmailConfirmedAt, BannedUntil, DeletedAt and both metadata; an error
-	// from it writes nothing and is returned as it is. UpdateUser returns ErrUserNotFound, or
-	// ErrEmailTaken when the new email belongs to another user.
+	// NewEmail, EmailChangeConfirmedBy, PasswordHash, EmailConfirmedAt, BannedUntil, DeletedAt and
+	// both metadata; an error from it writes nothing and is returned as it is. UpdateUser returns
+	// ErrUserNotFound, or ErrEmailTaken when the new email belongs to another user.
 	UpdateUser(ctx context.Context, id string, change func(*StoredUser) error, updatedAt time.Time) (User, error)
 	// RecordSignIn sets the user's last sign-in time, adds provider to the providers of
 	// app_metadata unless it is empty, and returns the updated user.
@@ -304,9 +322,14 @@ type Store interface {
 	DeleteUser(ctx context.Context, id string) error
 	// StartSession opens a session at aal1 and returns it.
 	StartSession(ctx context.Context, session NewSession) (Session, error)
-	// ElevateSession raises the session to aal2 and adds method to its methods. It returns
-	// ErrSessionNotFound for an unknown or revoked session.
+	// ElevateSession raises the session to aal2, adds method to its methods and records it as
+	// the session's latest fresh proof. It returns ErrSessionNotFound for an unknown or revoked
+	// session.
 	ElevateSession(ctx context.Context, sessionID string, method AuthenticationMethod) (Session, error)
+	// UseReauthentication atomically clears the fresh proof of the user's open session when it
+	// was made at notBefore or later, so that a proof covers one change. Otherwise it gives
+	// ErrReauthenticationNeeded and changes nothing.
+	UseReauthentication(ctx context.Context, userID, sessionID string, notBefore time.Time) error
 	SaveRefreshToken(ctx context.Context, token NewRefreshToken) error
 	// UseRefreshToken atomically marks the token as used, so two concurrent calls cannot both
 	// succeed. It returns ErrRefreshTokenNotFound for an unknown hash, and ErrRefreshTokenReused,
@@ -332,6 +355,10 @@ type Store interface {
 	// purpose unusable. It saves nothing and returns ErrTooManyEmails when a token of that purpose
 	// was created for the user after throttleSince.
 	SaveOneTimeToken(ctx context.Context, token NewOneTimeToken, throttleSince time.Time) error
+	// AddOneTimeToken stores a second token of the same request, of the same user and purpose,
+	// next to the one SaveOneTimeToken just saved: it neither throttles nor replaces. The next
+	// SaveOneTimeToken of that purpose replaces both.
+	AddOneTimeToken(ctx context.Context, token NewOneTimeToken) error
 	// UseOneTimeToken atomically marks an unused, unexpired token of this purpose as used and
 	// returns its user's ID and address. Any other token gives ErrLinkUsed, ErrLinkExpired or,
 	// when no token of this purpose has the hash, ErrUnknownLink; all three wrap ErrInvalidLink.

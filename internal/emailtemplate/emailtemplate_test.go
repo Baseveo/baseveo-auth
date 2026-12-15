@@ -25,7 +25,7 @@ func TestTheBuiltInTemplatesShowTheLinkAndTheCode(t *testing.T) {
 	set := emailtemplate.Default()
 
 	for _, kind := range emailtemplate.Kinds {
-		if kind == emailtemplate.EmailChangeNotice {
+		if kind == emailtemplate.EmailChangeNotice || kind == emailtemplate.Reauthentication {
 			continue
 		}
 		t.Run(string(kind), func(t *testing.T) {
@@ -47,6 +47,26 @@ func TestTheBuiltInNoticeNamesTheNewAddress(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Your email address is about to change", email.Subject)
 	assert.Contains(t, email.Text, "change its email address to eve@example.com.")
+}
+
+func TestTheBuiltInCurrentAddressConfirmationNamesTheNewAddress(t *testing.T) {
+	data := linkData
+	data.NewEmail = "alice@example.org"
+
+	email, err := emailtemplate.Default().Render(emailtemplate.EmailChangeCurrent, data)
+
+	require.NoError(t, err)
+	assert.Equal(t, "Confirm the change of your email address", email.Subject)
+	assert.Contains(t, email.Text, "change its email address to alice@example.org.")
+}
+
+func TestTheBuiltInReauthenticationEmailShowsOnlyTheCode(t *testing.T) {
+	email, err := emailtemplate.Default().Render(emailtemplate.Reauthentication, emailtemplate.Data{Email: "alice@example.com", Code: "042195"})
+
+	require.NoError(t, err)
+	assert.Equal(t, "Your reauthentication code", email.Subject)
+	assert.Contains(t, email.Text, "enter this code: 042195\n")
+	assert.NotContains(t, email.Text, "https://")
 }
 
 func TestLoadedFilesReplaceTheBuiltInOnesFileByFile(t *testing.T) {

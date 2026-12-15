@@ -108,7 +108,7 @@ func TestUpdateUserEndpointChangesThePassword(t *testing.T) {
 	client := newAPIClient(t)
 	session := client.signUp()
 
-	recorder := client.send(http.MethodPut, "/user", `{"password":"a brand new long password"}`, session.AccessToken)
+	recorder := client.send(http.MethodPut, "/user", `{"password":"a brand new long password","current_password":"correct horse battery staple"}`, session.AccessToken)
 
 	assert.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	signIn := client.send(http.MethodPost, "/token?grant_type=password", `{"email":"alice@example.com","password":"a brand new long password"}`, "")

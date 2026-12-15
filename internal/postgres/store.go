@@ -35,6 +35,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 // users, without an alias.
 const userColumns = `id::text, email, password_hash, created_at, updated_at, email_confirmed_at,
 	last_sign_in_at, banned_until, deleted_at, new_email, user_metadata, app_metadata, is_anonymous,
+	email_change_confirmed_by,
 	coalesce((
 		SELECT jsonb_agg(jsonb_build_object(
 			'id', factor.id, 'friendly_name', factor.friendly_name, 'factor_type', factor.factor_type,
@@ -58,13 +59,14 @@ type factorJSON struct {
 func scanUser(row pgx.Row, extra ...any) (account.StoredUser, error) {
 	var (
 		user                                                   account.StoredUser
-		email, passwordHash, newEmail                          *string
+		email, passwordHash, newEmail, emailChangeConfirmedBy  *string
 		emailConfirmedAt, lastSignInAt, bannedUntil, deletedAt *time.Time
 		userMetadata, appMetadata, factors                     []byte
 	)
 	destinations := append([]any{
 		&user.ID, &email, &passwordHash, &user.CreatedAt, &user.UpdatedAt, &emailConfirmedAt,
-		&lastSignInAt, &bannedUntil, &deletedAt, &newEmail, &userMetadata, &appMetadata, &user.IsAnonymous, &factors,
+		&lastSignInAt, &bannedUntil, &deletedAt, &newEmail, &userMetadata, &appMetadata, &user.IsAnonymous,
+		&emailChangeConfirmedBy, &factors,
 	}, extra...)
 	if err := row.Scan(destinations...); err != nil {
 		return account.StoredUser{}, err
@@ -72,6 +74,7 @@ func scanUser(row pgx.Row, extra ...any) (account.StoredUser, error) {
 	user.Email = stringOrEmpty(email)
 	user.PasswordHash = stringOrEmpty(passwordHash)
 	user.NewEmail = stringOrEmpty(newEmail)
+	user.EmailChangeConfirmedBy = stringOrEmpty(emailChangeConfirmedBy)
 	user.EmailConfirmedAt = timeOrZero(emailConfirmedAt)
 	user.LastSignInAt = timeOrZero(lastSignInAt)
 	user.BannedUntil = timeOrZero(bannedUntil)
@@ -189,11 +192,13 @@ func (store *Store) UpdateUser(ctx context.Context, id string, change func(*acco
 		written, err := scanUser(transaction.QueryRow(ctx, `
 			UPDATE auth.users
 			SET email = $2, new_email = $3, password_hash = $4, email_confirmed_at = $5, banned_until = $6,
-				deleted_at = $7, user_metadata = $8::jsonb, app_metadata = $9::jsonb, updated_at = $10, is_anonymous = $11
+				deleted_at = $7, user_metadata = $8::jsonb, app_metadata = $9::jsonb, updated_at = $10, is_anonymous = $11,
+				email_change_confirmed_by = $12
 			WHERE id = $1::uuid
 			RETURNING `+userColumns,
 			id, nullableString(user.Email), nullableString(user.NewEmail), nullableString(user.PasswordHash), nullableTime(user.EmailConfirmedAt),
 			nullableTime(user.BannedUntil), nullableTime(user.DeletedAt), userMetadata, appMetadata, updatedAt, user.IsAnonymous,
+			nullableString(user.EmailChangeConfirmedBy),
 		))
 		if isUniqueViolation(err) {
 			return account.ErrEmailTaken
@@ -349,10 +354,10 @@ func (store *Store) StartSession(ctx context.Context, newSession account.NewSess
 	session := account.Session{AAL: account.AAL1}
 	var methods []byte
 	err = store.pool.QueryRow(ctx, `
-		INSERT INTO auth.sessions (user_id, created_at, aal, authentication_methods)
-		VALUES ($1::uuid, $2, 'aal1', jsonb_build_array($3::jsonb))
+		INSERT INTO auth.sessions (user_id, created_at, aal, authentication_methods, reauthenticated_at)
+		VALUES ($1::uuid, $2, 'aal1', jsonb_build_array($3::jsonb), $4)
 		RETURNING id::text, authentication_methods`,
-		newSession.UserID, newSession.CreatedAt, method,
+		newSession.UserID, newSession.CreatedAt, method, nullableTime(newSession.ReauthenticatedAt),
 	).Scan(&session.ID, &methods)
 	if err != nil {
 		return account.Session{}, fmt.Errorf("insert session: %w", err)
@@ -363,7 +368,8 @@ func (store *Store) StartSession(ctx context.Context, newSession account.NewSess
 	return session, nil
 }
 
-// ElevateSession raises an open session to aal2 and appends method to its methods.
+// ElevateSession raises an open session to aal2, appends method to its methods, and records
+// the method's time as the session's latest fresh proof.
 func (store *Store) ElevateSession(ctx context.Context, sessionID string, method account.AuthenticationMethod) (account.Session, error) {
 	encoded, err := encodeSessionMethod(method)
 	if err != nil {
@@ -373,10 +379,11 @@ func (store *Store) ElevateSession(ctx context.Context, sessionID string, method
 	var methods []byte
 	err = store.pool.QueryRow(ctx, `
 		UPDATE auth.sessions
-		SET aal = 'aal2', authentication_methods = authentication_methods || jsonb_build_array($2::jsonb)
+		SET aal = 'aal2', authentication_methods = authentication_methods || jsonb_build_array($2::jsonb),
+			reauthenticated_at = $3
 		WHERE id = $1::uuid AND revoked_at IS NULL
 		RETURNING aal, authentication_methods`,
-		sessionID, encoded,
+		sessionID, encoded, method.Timestamp,
 	).Scan(&session.AAL, &methods)
 	if errors.Is(err, pgx.ErrNoRows) || isInvalidID(err) {
 		return account.Session{}, account.ErrSessionNotFound
@@ -388,6 +395,27 @@ func (store *Store) ElevateSession(ctx context.Context, sessionID string, method
 		return account.Session{}, err
 	}
 	return session, nil
+}
+
+// UseReauthentication clears the session's fresh proof in the same statement that checks it,
+// so that of two concurrent changes only one can use it.
+func (store *Store) UseReauthentication(ctx context.Context, userID, sessionID string, notBefore time.Time) error {
+	tag, err := store.pool.Exec(ctx, `
+		UPDATE auth.sessions
+		SET reauthenticated_at = NULL
+		WHERE id = $1::uuid AND user_id = $2::uuid AND revoked_at IS NULL AND reauthenticated_at >= $3`,
+		sessionID, userID, notBefore,
+	)
+	if isInvalidID(err) {
+		return account.ErrReauthenticationNeeded
+	}
+	if err != nil {
+		return fmt.Errorf("use session reauthentication: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return account.ErrReauthenticationNeeded
+	}
+	return nil
 }
 
 // SaveRefreshToken stores the hash of a new refresh token.
@@ -569,7 +597,16 @@ func saveOneTimeToken(ctx context.Context, transaction pgx.Tx, token account.New
 		return fmt.Errorf("delete earlier one-time tokens: %w", err)
 	}
 
-	_, err = transaction.Exec(ctx, `
+	return insertOneTimeToken(ctx, transaction, token)
+}
+
+// executor runs a statement, in a transaction or on the pool.
+type executor interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+func insertOneTimeToken(ctx context.Context, database executor, token account.NewOneTimeToken) error {
+	_, err := database.Exec(ctx, `
 		INSERT INTO auth.one_time_tokens (token_hash, code_hash, user_id, purpose, email, created_at, expires_at)
 		VALUES ($1, $2, $3::uuid, $4, $5, $6, $7)`,
 		token.Hash, token.CodeHash, token.UserID, string(token.Purpose), nullableString(token.Email), token.CreatedAt, token.ExpiresAt,
@@ -578,6 +615,11 @@ func saveOneTimeToken(ctx context.Context, transaction pgx.Tx, token account.New
 		return fmt.Errorf("insert one-time token: %w", err)
 	}
 	return nil
+}
+
+// AddOneTimeToken stores token next to the one SaveOneTimeToken just saved for the same request.
+func (store *Store) AddOneTimeToken(ctx context.Context, token account.NewOneTimeToken) error {
+	return insertOneTimeToken(ctx, store.pool, token)
 }
 
 // UseOneTimeToken marks the token as used in a single UPDATE, so that of two concurrent

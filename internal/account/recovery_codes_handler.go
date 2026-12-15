@@ -27,7 +27,7 @@ func (handler *Handler) generateRecoveryCodes(writer http.ResponseWriter, reques
 		return
 	}
 
-	codes, err := handler.service.GenerateRecoveryCodes(request.Context(), callerOf(claims))
+	codes, err := handler.service.GenerateRecoveryCodes(request.Context(), NewCaller(claims))
 	switch {
 	case writeFactorError(writer, err):
 	case errors.Is(err, ErrNoVerifiedFactor):
@@ -45,7 +45,7 @@ func (handler *Handler) describeRecoveryCodes(writer http.ResponseWriter, reques
 		return
 	}
 
-	codes, err := handler.service.DescribeRecoveryCodes(request.Context(), callerOf(claims))
+	codes, err := handler.service.DescribeRecoveryCodes(request.Context(), NewCaller(claims))
 	switch {
 	case writeFactorError(writer, err):
 	case err != nil:
@@ -70,7 +70,7 @@ func (handler *Handler) verifyRecoveryCode(writer http.ResponseWriter, request *
 		return
 	}
 
-	signedIn, err := handler.service.VerifyRecoveryCode(request.Context(), callerOf(claims), body.Code)
+	signedIn, err := handler.service.VerifyRecoveryCode(request.Context(), NewCaller(claims), body.Code)
 	switch {
 	case writeFactorError(writer, err):
 	case errors.Is(err, ErrMFAVerificationFailed):

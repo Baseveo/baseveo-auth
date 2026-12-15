@@ -15,19 +15,21 @@ import (
 
 // customTemplates replace every subject and text, and give the sign-up email an HTML version.
 var customTemplates = fstest.MapFS{
-	"confirmation.subject.txt":        {Data: []byte("Bienvenue {{.Email}}\n")},
-	"confirmation.txt":                {Data: []byte("Confirmez : {{.Link}} (code {{.Code}}), depuis {{.SiteURL}}\n")},
-	"confirmation.html":               {Data: []byte(`<a href="{{.Link}}">Confirmer</a> {{.Code}}`)},
-	"recovery.subject.txt":            {Data: []byte("Mot de passe oublié\n")},
-	"recovery.txt":                    {Data: []byte("Réinitialisez : {{.Link}} (code {{.Code}})\n")},
-	"magic_link.subject.txt":          {Data: []byte("Votre lien de connexion\n")},
-	"magic_link.txt":                  {Data: []byte("Connectez-vous : {{.Link}} (code {{.Code}})\n")},
-	"email_change.subject.txt":        {Data: []byte("Confirmez {{.NewEmail}}\n")},
-	"email_change.txt":                {Data: []byte("{{.Email}} devient {{.NewEmail}} : {{.Link}} (code {{.Code}})\n")},
-	"email_change_notice.subject.txt": {Data: []byte("Changement d'adresse\n")},
-	"email_change_notice.txt":         {Data: []byte("{{.Email}} va devenir {{.NewEmail}}.\n")},
-	"invite.subject.txt":              {Data: []byte("Vous êtes invité\n")},
-	"invite.txt":                      {Data: []byte("Acceptez : {{.Link}} (code {{.Code}})\n")},
+	"confirmation.subject.txt":         {Data: []byte("Bienvenue {{.Email}}\n")},
+	"confirmation.txt":                 {Data: []byte("Confirmez : {{.Link}} (code {{.Code}}), depuis {{.SiteURL}}\n")},
+	"confirmation.html":                {Data: []byte(`<a href="{{.Link}}">Confirmer</a> {{.Code}}`)},
+	"recovery.subject.txt":             {Data: []byte("Mot de passe oublié\n")},
+	"recovery.txt":                     {Data: []byte("Réinitialisez : {{.Link}} (code {{.Code}})\n")},
+	"magic_link.subject.txt":           {Data: []byte("Votre lien de connexion\n")},
+	"magic_link.txt":                   {Data: []byte("Connectez-vous : {{.Link}} (code {{.Code}})\n")},
+	"email_change.subject.txt":         {Data: []byte("Confirmez {{.NewEmail}}\n")},
+	"email_change.txt":                 {Data: []byte("{{.Email}} devient {{.NewEmail}} : {{.Link}} (code {{.Code}})\n")},
+	"email_change_notice.subject.txt":  {Data: []byte("Changement d'adresse\n")},
+	"email_change_current.subject.txt": {Data: []byte("Confirmez le changement\n")},
+	"email_change_current.txt":         {Data: []byte("{{.Email}} confirme {{.NewEmail}} : {{.Link}} (code {{.Code}})\n")},
+	"email_change_notice.txt":          {Data: []byte("{{.Email}} va devenir {{.NewEmail}}.\n")},
+	"invite.subject.txt":               {Data: []byte("Vous êtes invité\n")},
+	"invite.txt":                       {Data: []byte("Acceptez : {{.Link}} (code {{.Code}})\n")},
 }
 
 func newFixtureWithCustomTemplates(t *testing.T) fixture {
@@ -67,7 +69,7 @@ func TestEachEmailUsesTheTemplateOfItsKind(t *testing.T) {
 	require.NoError(t, fixture.service.RequestMagicLink(t.Context(), aliceEmail, false, nil, ""))
 	_, err := fixture.service.Invite(t.Context(), "bob@example.com", nil, "")
 	require.NoError(t, err)
-	_, err = fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{Email: pointerTo(newAliceEmail)})
+	_, err = fixture.service.UpdateUser(t.Context(), account.NewCaller(claims), account.UserUpdate{Email: pointerTo(newAliceEmail), CurrentPassword: alicePassword})
 	require.NoError(t, err)
 
 	messages := fixture.mailer.messages()
@@ -78,13 +80,13 @@ func TestEachEmailUsesTheTemplateOfItsKind(t *testing.T) {
 	}
 	assert.Equal(t, []string{
 		"Bienvenue " + aliceEmail, "Mot de passe oublié", "Votre lien de connexion", "Vous êtes invité",
-		"Confirmez " + newAliceEmail, "Changement d'adresse",
+		"Confirmez " + newAliceEmail, "Confirmez le changement",
 	}, subjects)
 	assert.Equal(t, newAliceEmail, messages[4].To)
 	assert.Contains(t, messages[4].Body, aliceEmail+" devient "+newAliceEmail+" : https://")
 	assert.Equal(t, aliceEmail, messages[5].To)
-	assert.Equal(t, aliceEmail+" va devenir "+newAliceEmail+".\n", messages[5].Body)
-	for _, message := range messages[1:5] {
+	assert.Contains(t, messages[5].Body, aliceEmail+" confirme "+newAliceEmail+" : https://")
+	for _, message := range messages[1:6] {
 		assert.Empty(t, message.HTML, message.Subject)
 		assert.Len(t, emailCodeIn(t, message.Body), 6, message.Subject)
 	}

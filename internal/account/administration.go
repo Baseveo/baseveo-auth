@@ -152,7 +152,7 @@ func (service *Service) DeleteUser(ctx context.Context, id string, soft bool) er
 			return nil
 		}
 		stored.Email = stored.ID + "@" + deletedEmailDomain
-		stored.NewEmail, stored.PasswordHash = "", ""
+		stored.NewEmail, stored.EmailChangeConfirmedBy, stored.PasswordHash = "", "", ""
 		stored.UserMetadata, stored.AppMetadata = Metadata{}, Metadata{}
 		stored.BannedUntil, stored.DeletedAt = time.Time{}, now
 		return nil
@@ -258,7 +258,9 @@ func (service *Service) linkTarget(ctx context.Context, purpose Purpose, request
 		return User{}, "", &NewEmailError{}
 	}
 	user, err := service.dependencies.Store.UpdateUser(ctx, storedUser.ID, func(stored *StoredUser) error {
-		stored.NewEmail = newEmail
+		// The administrator stands in for the current address of a secure email change: the
+		// generated link applies the change alone.
+		stored.NewEmail, stored.EmailChangeConfirmedBy = newEmail, CurrentAddress
 		return nil
 	}, service.dependencies.Now())
 	if err != nil {

@@ -51,6 +51,9 @@ type Config struct {
 	AnonymousSignInEnabled bool
 	// PasswordMinLength is the fewest characters a password may have.
 	PasswordMinLength int
+	// SecureEmailChangeEnabled has both the current and the new address confirm an email
+	// change; when false, the new address confirms it alone and the current one gets a notice.
+	SecureEmailChangeEnabled bool
 	// UnconfirmedUserRetention is how long an account that never confirmed its address nor
 	// signed in is kept; zero keeps such accounts.
 	UnconfirmedUserRetention time.Duration
@@ -166,6 +169,11 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		problems = append(problems, fmt.Errorf("PASSWORD_MIN_LENGTH must be a number from %d to %d", account.LowestPasswordMinLength, account.HighestPasswordMinLength))
 	}
 
+	secureEmailChangeEnabled, err := strconv.ParseBool(valueOr(lookup, "SECURE_EMAIL_CHANGE_ENABLED", "true"))
+	if err != nil {
+		problems = append(problems, errors.New("SECURE_EMAIL_CHANGE_ENABLED must be true or false"))
+	}
+
 	unconfirmedUserRetention, err := retention(lookup, "UNCONFIRMED_USER_RETENTION", 0, minimumUnconfirmedUserRetention)
 	if err != nil {
 		problems = append(problems, err)
@@ -191,6 +199,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		MFAKey:                   mfaKey,
 		AnonymousSignInEnabled:   anonymousSignInEnabled,
 		PasswordMinLength:        passwordMinLength,
+		SecureEmailChangeEnabled: secureEmailChangeEnabled,
 		UnconfirmedUserRetention: unconfirmedUserRetention,
 	}, nil
 }

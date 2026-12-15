@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/baseveo/baseveo-auth/internal/accesstoken"
 	"github.com/baseveo/baseveo-go/httperror"
 	"github.com/baseveo/baseveo-go/suggest"
 )
@@ -70,10 +69,6 @@ func newFactorResponse(factor Factor) factorResponse {
 }
 
 // callerOf describes the signed-in user of a verified access token.
-func callerOf(claims accesstoken.Claims) Caller {
-	return Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}
-}
-
 func writeInsufficientAAL(writer http.ResponseWriter) {
 	writeError(writer, http.StatusForbidden, "insufficient_aal", ErrInsufficientAAL.Error())
 }
@@ -121,7 +116,7 @@ func (handler *Handler) enrol(writer http.ResponseWriter, request *http.Request)
 		return
 	}
 
-	enrolment, err := handler.service.Enrol(request.Context(), callerOf(claims), EnrolRequest(body))
+	enrolment, err := handler.service.Enrol(request.Context(), NewCaller(claims), EnrolRequest(body))
 	switch {
 	case writeFactorError(writer, err):
 	case errors.Is(err, ErrUnknownFactorType):
@@ -155,7 +150,7 @@ func (handler *Handler) challenge(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 
-	challenge, err := handler.service.Challenge(request.Context(), callerOf(claims), request.PathValue("id"))
+	challenge, err := handler.service.Challenge(request.Context(), NewCaller(claims), request.PathValue("id"))
 	switch {
 	case writeFactorError(writer, err):
 	case err != nil:
@@ -175,7 +170,7 @@ func (handler *Handler) verifyFactor(writer http.ResponseWriter, request *http.R
 		return
 	}
 
-	signedIn, err := handler.service.VerifyFactor(request.Context(), callerOf(claims), request.PathValue("id"), body.ChallengeID, body.Code)
+	signedIn, err := handler.service.VerifyFactor(request.Context(), NewCaller(claims), request.PathValue("id"), body.ChallengeID, body.Code)
 	switch {
 	case writeFactorError(writer, err):
 	case errors.Is(err, ErrMFAVerificationFailed):
@@ -199,7 +194,7 @@ func (handler *Handler) unenrol(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 
-	err := handler.service.Unenrol(request.Context(), callerOf(claims), request.PathValue("id"))
+	err := handler.service.Unenrol(request.Context(), NewCaller(claims), request.PathValue("id"))
 	switch {
 	case writeFactorError(writer, err):
 	case err != nil:

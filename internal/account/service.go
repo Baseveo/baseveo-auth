@@ -71,6 +71,9 @@ type Dependencies struct {
 	// PasswordMinLength is the fewest characters a password may have, from
 	// LowestPasswordMinLength to HighestPasswordMinLength; 0 means DefaultPasswordMinLength.
 	PasswordMinLength int
+	// SecureEmailChangeDisabled lets the new address alone confirm an email change, with a
+	// notice to the current one. By default both addresses must confirm it.
+	SecureEmailChangeDisabled bool
 }
 
 // SignedIn is the result of a successful authentication.
@@ -349,6 +352,12 @@ func (service *Service) findActiveUser(ctx context.Context, userID string) (User
 // already did, as OAuth does at the callback. method is how the user proved who they are, for
 // the amr claim. A banned or deleted user gets no session.
 func (service *Service) openSession(ctx context.Context, user User, provider, method string) (SignedIn, error) {
+	return service.openSessionWithProof(ctx, user, provider, method, false)
+}
+
+// openSessionWithProof is openSession; with reauthenticated, the new session also holds a fresh
+// proof, which lets it change the password or the address once within reauthenticationWindow.
+func (service *Service) openSessionWithProof(ctx context.Context, user User, provider, method string, reauthenticated bool) (SignedIn, error) {
 	now := service.dependencies.Now()
 	if !user.DeletedAt.IsZero() {
 		return SignedIn{}, ErrUserNotFound
@@ -360,7 +369,11 @@ func (service *Service) openSession(ctx context.Context, user User, provider, me
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("record sign-in: %w", err)
 	}
-	session, err := service.dependencies.Store.StartSession(ctx, NewSession{UserID: user.ID, CreatedAt: now, Method: method})
+	newSession := NewSession{UserID: user.ID, CreatedAt: now, Method: method}
+	if reauthenticated {
+		newSession.ReauthenticatedAt = now
+	}
+	session, err := service.dependencies.Store.StartSession(ctx, newSession)
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("start session: %w", err)
 	}

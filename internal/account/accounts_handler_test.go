@@ -70,10 +70,10 @@ func TestUserUpdatesNameTheFieldAtFault(t *testing.T) {
 func TestAnEmailChangeAskedTooSoonSaysWhenToRetry(t *testing.T) {
 	client := newAPIClientWithEmail(t, emailOn)
 	session := client.signUp()
-	first := client.send(http.MethodPut, "/user", `{"email":"alice@new.example.com"}`, session.AccessToken)
+	first := client.send(http.MethodPut, "/user", `{"email":"alice@new.example.com","current_password":"correct horse battery staple"}`, session.AccessToken)
 	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 
-	recorder := client.send(http.MethodPut, "/user", `{"email":"alice@other.example.com"}`, session.AccessToken)
+	recorder := client.send(http.MethodPut, "/user", `{"email":"alice@other.example.com","current_password":"correct horse battery staple"}`, session.AccessToken)
 
 	assert.Equal(t, http.StatusTooManyRequests, recorder.Code)
 	assert.Equal(t, "60", recorder.Header().Get("Retry-After"))
