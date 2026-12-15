@@ -61,6 +61,7 @@ const (
 	OAuthAccessDenied     = "access_denied"
 	OAuthEmailNotVerified = "email_not_verified"
 	OAuthServerError      = "server_error"
+	OAuthSignUpDisabled   = "signup_disabled"
 )
 
 // OAuthProviderNames lists the configured sign-in providers, in alphabetical order.
@@ -164,6 +165,9 @@ func (service *Service) FinishOAuth(ctx context.Context, callback OAuthCallback)
 	if errors.Is(err, ErrProviderEmailNotVerified) {
 		return "", fail(OAuthEmailNotVerified, err)
 	}
+	if errors.Is(err, ErrSignUpDisabled) {
+		return "", fail(OAuthSignUpDisabled, err)
+	}
 	if err != nil {
 		return "", fail(OAuthServerError, err)
 	}
@@ -211,7 +215,8 @@ func (service *Service) ExchangeAuthCode(ctx context.Context, authCode, codeVeri
 }
 
 // userForIdentity returns the user linked to the provider account, linking or creating one at
-// the first sign-in. Only an address the provider verified may reach an existing account.
+// the first sign-in. Only an address the provider verified may reach an existing account, and
+// no account is created while sign-up is disabled.
 func (service *Service) userForIdentity(ctx context.Context, providerName string, profile oauth.Profile, now time.Time) (User, error) {
 	userID, err := service.dependencies.Store.SignInIdentity(ctx, providerName, profile.ID, now)
 	if err == nil {
@@ -228,6 +233,8 @@ func (service *Service) userForIdentity(ctx context.Context, providerName string
 	storedUser, err := service.dependencies.Store.FindUserByEmail(ctx, normalizedEmail)
 	var user User
 	switch {
+	case errors.Is(err, ErrUserNotFound) && service.dependencies.SignUpDisabled:
+		return User{}, ErrSignUpDisabled
 	case errors.Is(err, ErrUserNotFound):
 		user, err = service.createPasswordlessUser(ctx, NewUser{
 			Email: normalizedEmail, EmailConfirmedAt: now, Provider: providerName, UserMetadata: profileMetadata(profile),

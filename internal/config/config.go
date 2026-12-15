@@ -49,6 +49,9 @@ type Config struct {
 	MFAKey *encryption.Key
 	// AnonymousSignInEnabled lets POST /anonymous create users without address or password.
 	AnonymousSignInEnabled bool
+	// SignUpEnabled lets people create their own account; when false, only invitations and the
+	// administration routes create users.
+	SignUpEnabled bool
 	// PasswordMinLength is the fewest characters a password may have.
 	PasswordMinLength int
 	// SecureEmailChangeEnabled has both the current and the new address confirm an email
@@ -163,6 +166,14 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if err != nil {
 		problems = append(problems, errors.New("ANONYMOUS_SIGN_IN_ENABLED must be true or false"))
 	}
+	signUpEnabled, err := strconv.ParseBool(valueOr(lookup, "SIGNUP_ENABLED", "true"))
+	if err != nil {
+		problems = append(problems, errors.New("SIGNUP_ENABLED must be true or false"))
+	}
+	// Anonymous sign-in creates a user on every call, which a closed sign-up must not allow.
+	if anonymousSignInEnabled && !signUpEnabled {
+		problems = append(problems, errors.New("ANONYMOUS_SIGN_IN_ENABLED=true needs SIGNUP_ENABLED=true: anonymous sign-in creates users"))
+	}
 
 	passwordMinLength, err := strconv.Atoi(valueOr(lookup, "PASSWORD_MIN_LENGTH", strconv.Itoa(account.DefaultPasswordMinLength)))
 	if err != nil || passwordMinLength < account.LowestPasswordMinLength || passwordMinLength > account.HighestPasswordMinLength {
@@ -198,6 +209,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		OAuth:                    oauthSettings,
 		MFAKey:                   mfaKey,
 		AnonymousSignInEnabled:   anonymousSignInEnabled,
+		SignUpEnabled:            signUpEnabled,
 		PasswordMinLength:        passwordMinLength,
 		SecureEmailChangeEnabled: secureEmailChangeEnabled,
 		UnconfirmedUserRetention: unconfirmedUserRetention,

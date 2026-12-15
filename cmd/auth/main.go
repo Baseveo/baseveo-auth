@@ -111,6 +111,7 @@ func run() error {
 		Now:                       time.Now,
 		Random:                    rand.Reader,
 		AnonymousSignInEnabled:    settings.AnonymousSignInEnabled,
+		SignUpDisabled:            !settings.SignUpEnabled,
 		PasswordMinLength:         settings.PasswordMinLength,
 		SecureEmailChangeDisabled: !settings.SecureEmailChangeEnabled,
 	}

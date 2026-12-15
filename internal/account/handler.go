@@ -142,6 +142,7 @@ type userResponse struct {
 
 type settingsResponse struct {
 	Providers                 []string `json:"providers"`
+	SignUpEnabled             bool     `json:"signup_enabled"`
 	EmailEnabled              bool     `json:"email_enabled"`
 	EmailConfirmationRequired bool     `json:"email_confirmation_required"`
 	MFAEnabled                bool     `json:"mfa_enabled"`
@@ -221,6 +222,8 @@ func (handler *Handler) signUp(writer http.ResponseWriter, request *http.Request
 
 	result, err := handler.service.SignUp(request.Context(), body.Email, body.Password, body.Data, body.RedirectTo)
 	switch {
+	case errors.Is(err, ErrSignUpDisabled):
+		writeError(writer, http.StatusForbidden, "signup_disabled", ErrSignUpDisabled.Error())
 	case writeCredentialsError(writer, err):
 	case err != nil:
 		writeInternalError(writer, request, err)

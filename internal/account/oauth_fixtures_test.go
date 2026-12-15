@@ -66,8 +66,9 @@ func (provider *fakeOAuthProvider) Exchange(_ context.Context, exchange oauth.Co
 	return provider.profile, provider.err
 }
 
-// newFixtureWithOAuth builds a fixture with a fake "github" provider that signs in Bob.
-func newFixtureWithOAuth(t *testing.T) (fixture, *fakeOAuthProvider) {
+// newFixtureWithOAuth builds a fixture with a fake "github" provider that signs in Bob. Each
+// configure function can then change the dependencies before the service is built.
+func newFixtureWithOAuth(t *testing.T, configure ...func(*account.Dependencies)) (fixture, *fakeOAuthProvider) {
 	t.Helper()
 	provider := &fakeOAuthProvider{profile: oauth.Profile{ID: "42", Email: "Bob@Example.com", EmailVerified: true}}
 	fixture := newFixtureWith(t, emailOn, func(dependencies *account.Dependencies) {
@@ -80,6 +81,9 @@ func newFixtureWithOAuth(t *testing.T) (fixture, *fakeOAuthProvider) {
 			dependencies.AdditionalRedirectURLs = append(dependencies.AdditionalRedirectURLs, allowed)
 		}
 		dependencies.OAuthProviders = map[string]account.OAuthProvider{"github": provider}
+		for _, change := range configure {
+			change(dependencies)
+		}
 	})
 	return fixture, provider
 }

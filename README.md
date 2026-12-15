@@ -21,7 +21,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `POST /verify` | `{"type", "token"}` or `{"type", "email", "code"}`; `type` is `signup`, `recovery`, `magiclink`, `email_change` or `invite` | 200 and a session; 200 and `{"message"}`, without a session, for the first of the two confirmations of a secure email change |
 | `POST /resend` | `{"email", "redirect_to"}` | 202, whether or not an email is sent |
 | `POST /recover` | `{"email", "redirect_to"}` | 202, whether or not an email is sent |
-| `POST /otp` | `{"email", "create_user", "data", "redirect_to"}`; `create_user` is `true` by default, `data` becomes the `user_metadata` of a created account | 202, whether or not an email is sent |
+| `POST /otp` | `{"email", "create_user", "data", "redirect_to"}`; `create_user` is `true` by default, `data` becomes the `user_metadata` of a created account; with `SIGNUP_ENABLED=false` no account is created | 202, whether or not an email is sent |
 | `GET /authorize?provider&redirect_to&code_challenge&code_challenge_method=S256` | opened by the browser, without an API key | 302 to the provider |
 | `GET /callback` | opened by the provider, without an API key | 302 to `redirect_to?code=…` or `redirect_to?error=…` |
 | `POST /callback` | form posted by Apple, without an API key | 303 to `redirect_to?code=…` or `redirect_to?error=…` |
@@ -33,7 +33,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `POST /recovery-codes` | `Authorization` header | 200 and `{"codes"}`, 10 new codes that replace the previous ones; see "Recovery codes" |
 | `GET /recovery-codes` | `Authorization` header | 200 and `{"remaining", "created_at"}` |
 | `POST /recovery-codes/verify` | `Authorization` header, `{"code"}` | 200 and an `aal2` session |
-| `GET /settings` | `anon` key | 200 and `{"providers", "email_enabled", "email_confirmation_required", "mfa_enabled", "anonymous_sign_in_enabled", "password_min_length"}` |
+| `GET /settings` | `anon` key | 200 and `{"providers", "signup_enabled", "email_enabled", "email_confirmation_required", "mfa_enabled", "anonymous_sign_in_enabled", "password_min_length"}` |
 | `GET /admin/users?page=1&per_page=50&email=&anonymous=` | `service_role` key | 200 and `{"users", "total"}` |
 | `POST /admin/users` | `service_role` key, `{"email", "password"}` | 201 and the user, without a session |
 | `GET /admin/users/{id}` | `service_role` key | 200 and the user, even if soft-deleted |
@@ -121,7 +121,7 @@ A code has 10 characters of Crockford's base32 (50 bits): hyphens, spaces and ca
 
 ## Anonymous sign-in
 
-With `ANONYMOUS_SIGN_IN_ENABLED=true`, `POST /anonymous` creates a user without an address or password and opens a session for them (otherwise 403 `anonymous_sign_in_disabled`). Their `email` is `null`, `is_anonymous` is `true` and `app_metadata.provider` is `anonymous`; their Postgres role stays `authenticated`, and an RLS policy tells anonymous users apart with `baseveo.is_anonymous()`.
+With `ANONYMOUS_SIGN_IN_ENABLED=true`, which needs `SIGNUP_ENABLED=true`, `POST /anonymous` creates a user without an address or password and opens a session for them (otherwise 403 `anonymous_sign_in_disabled`). Their `email` is `null`, `is_anonymous` is `true` and `app_metadata.provider` is `anonymous`; their Postgres role stays `authenticated`, and an RLS policy tells anonymous users apart with `baseveo.is_anonymous()`.
 
 To keep their data when signing up, the user sends `PUT /user` with `email`: a confirmation link goes to that address, without a notice since there is no old address. The link (`POST /verify`, `type` `email_change`, with `token`) sets the address, confirms it, sets `is_anonymous` to `false` and adds `email` to `providers`. The account keeps its ID, and therefore its rows. The user then chooses a password through `PUT /user`, from the session the link opened and within 5 minutes, without another proof (see "Profile"). Without SMTP, conversion answers 503 `email_disabled`; `PUT /admin/users/{id}` with `email` converts immediately.
 
@@ -160,7 +160,7 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 
 Password rules follow NIST SP 800-63B: length first, no composition rules. The minimum length is 15 characters by default, what NIST asks of a password that is the only factor; `PASSWORD_MIN_LENGTH` lowers it to 8 at least, NIST's minimum for a password used with a second factor, for applications that cannot impose 15 characters. The list of common passwords is embedded (`internal/password/common_passwords.txt.gz`, about 477,000 entries, decompressed on the first check): no password, nor any part of its hash, leaves the service. It comes from SecLists' "1 million" list (MIT license, see `common_passwords.LICENSE`), reduced to entries of 8 characters or more, in lowercase; the comparison ignores case.
 
-Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `reauthentication_needed` (401), `reauthentication_not_valid`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `no_verified_factor` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `forbidden`, `user_not_found` and `internal_error`.
+Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `reauthentication_needed` (401), `reauthentication_not_valid`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `signup_disabled` (403, from `POST /signup` with `SIGNUP_ENABLED=false`), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `no_verified_factor` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `forbidden`, `user_not_found` and `internal_error`.
 
 A reason is only precise if it reveals nothing about other accounts: a link, a refresh token or an authorization code are random secrets that only their holder can present, whereas an address and a six-digit code can be guessed. The one exception is `too_many_code_attempts`: it tells that someone has been guessing codes, but only to a caller who already knows the address and sends codes for it.
 
@@ -267,7 +267,7 @@ Sign in with Apple, on the web. In the Apple Developer account, create a Service
 
 The other providers that give a name (`name` claim of Microsoft and OpenID Connect providers) store it the same way, as `full_name`.
 
-On first sign-in, an existing account with the same address receives the provider's identity, provided the provider has verified the address; otherwise the browser comes back with `error=email_not_verified`. An unknown address gives an account without a password, already confirmed. An unconfirmed account loses its password and its sessions, as with a magic link. Other errors come back as `error=access_denied` (refused at the provider) or `error=server_error` (details in the service's logs).
+On first sign-in, an existing account with the same address receives the provider's identity, provided the provider has verified the address; otherwise the browser comes back with `error=email_not_verified`. An unknown address gives an account without a password, already confirmed, unless `SIGNUP_ENABLED=false`: the browser then comes back with `error=signup_disabled`. An unconfirmed account loses its password and its sessions, as with a magic link. Other errors come back as `error=access_denied` (refused at the provider) or `error=server_error` (details in the service's logs).
 
 ## Configuration
 
@@ -300,7 +300,8 @@ On first sign-in, an existing account with the same address receives the provide
 | `EMAIL_CONFIRMATION_REQUIRED` | `true` with `SMTP_HOST`, `false` without | `true` refuses sign-in until the address is confirmed, and keeps sign-up from revealing accounts; requires `SMTP_HOST`. `false` opens a session at sign-up but answers 409 `email_taken` to a registered address |
 | `EMAIL_TEMPLATES_DIR` | empty: built-in templates | Directory of email templates, see "Email templates"; requires `SMTP_HOST` |
 | `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets and keys the digests of recovery codes; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
-| `ANONYMOUS_SIGN_IN_ENABLED` | `false` | `true` opens `POST /anonymous` |
+| `SIGNUP_ENABLED` | `true` | `false` for an application open by invitation only: `POST /signup` answers 403 `signup_disabled`, and email codes and OAuth sign-in reach existing accounts only (an unknown address gets no email, and OAuth comes back with `error=signup_disabled`). `POST /invite` and `POST /admin/users` still create users |
+| `ANONYMOUS_SIGN_IN_ENABLED` | `false` | `true` opens `POST /anonymous`; needs `SIGNUP_ENABLED=true` |
 | `UNCONFIRMED_USER_RETENTION` | `0`: kept | How long an account that never confirmed its address nor signed in is kept, see "Cleanup"; at least `24h`, for example `168h` |
 | `SECURE_EMAIL_CHANGE_ENABLED` | `true` | Both the current and the new address confirm an email change; `false` lets the new address confirm it alone, with a notice to the current one. See "Profile" |
 | `PASSWORD_MIN_LENGTH` | `15` | Fewest characters a password may have, from 8 to 64. Below 15, NIST SP 800-63B expects a second factor; `GET /settings` returns the value so that sign-up forms can show it |

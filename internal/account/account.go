@@ -22,6 +22,7 @@ var (
 	ErrUserBanned          = errors.New("this user is banned")
 	ErrLinksDisabled       = errors.New("links need SITE_URL, which is not configured")
 	ErrInvalidLinkType     = errors.New("unknown link type")
+	ErrSignUpDisabled      = errors.New("sign-up is disabled: accounts are created by invitation or by an administrator")
 )
 
 // OAuth errors.

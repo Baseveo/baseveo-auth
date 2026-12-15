@@ -68,6 +68,11 @@ type Dependencies struct {
 	FactorKey FactorKey
 	// AnonymousSignInEnabled lets POST /anonymous create users without address or password.
 	AnonymousSignInEnabled bool
+	// SignUpDisabled keeps people from creating their own account, for applications open by
+	// invitation only: sign-up is refused, and email codes and OAuth sign-in reach existing
+	// accounts only. Invitations and the administration routes still create users. The zero
+	// value leaves sign-up open.
+	SignUpDisabled bool
 	// PasswordMinLength is the fewest characters a password may have, from
 	// LowestPasswordMinLength to HighestPasswordMinLength; 0 means DefaultPasswordMinLength.
 	PasswordMinLength int
@@ -127,6 +132,9 @@ type SignUpResult struct {
 // data becomes the user's user_metadata. redirectTo, when not empty, is the page the
 // confirmation link opens instead of SITE_URL (see emailRedirect).
 func (service *Service) SignUp(ctx context.Context, email, password string, data Metadata, redirectTo string) (SignUpResult, error) {
+	if service.dependencies.SignUpDisabled {
+		return SignUpResult{}, ErrSignUpDisabled
+	}
 	if err := data.checkSize("data", MaximumUserMetadataBytes); err != nil {
 		return SignUpResult{}, err
 	}

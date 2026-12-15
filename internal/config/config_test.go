@@ -61,6 +61,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 		JWTIssuer:                "baseveo-auth",
 		AccessTokenLifetime:      15 * time.Minute,
 		RefreshTokenLifetime:     30 * 24 * time.Hour,
+		SignUpEnabled:            true,
 		PasswordMinLength:        15,
 		SecureEmailChangeEnabled: true,
 	}, settings)
@@ -135,6 +136,8 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "OIDC provider named like Apple", values: withOIDC(map[string]string{"OAUTH_OIDC_PROVIDERS": "apple"}), expectedProblem: "OAUTH_OIDC_PROVIDERS: \"apple\" is reserved"},
 		{name: "short MFA key", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "MFA_ENCRYPTION_KEY": "c2hvcnQ="}, expectedProblem: "MFA_ENCRYPTION_KEY: encryption key must be 32 bytes encoded in base64 (generate one with: auth generate-mfa-key)"},
 		{name: "unparsable secure email change flag", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "SECURE_EMAIL_CHANGE_ENABLED": "maybe"}, expectedProblem: "SECURE_EMAIL_CHANGE_ENABLED must be true or false"},
+		{name: "unparsable sign-up flag", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "SIGNUP_ENABLED": "maybe"}, expectedProblem: "SIGNUP_ENABLED must be true or false"},
+		{name: "anonymous sign-in with sign-up disabled", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "SIGNUP_ENABLED": "false", "ANONYMOUS_SIGN_IN_ENABLED": "true"}, expectedProblem: "ANONYMOUS_SIGN_IN_ENABLED=true needs SIGNUP_ENABLED=true"},
 		{name: "unparsable anonymous sign-in flag", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "ANONYMOUS_SIGN_IN_ENABLED": "maybe"}, expectedProblem: "ANONYMOUS_SIGN_IN_ENABLED must be true or false"},
 		{name: "password minimum length not a number", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "PASSWORD_MIN_LENGTH": "ten"}, expectedProblem: "PASSWORD_MIN_LENGTH must be a number from 8 to 64"},
 		{name: "password minimum length below 8", values: map[string]string{"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret, "PASSWORD_MIN_LENGTH": "6"}, expectedProblem: "PASSWORD_MIN_LENGTH must be a number from 8 to 64"},
@@ -420,6 +423,30 @@ func TestLoadReadsTheMFAKeyAndAnonymousSignIn(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, settings.MFAKey)
 	assert.True(t, settings.AnonymousSignInEnabled)
+}
+
+func TestLoadReadsTheSignUpSwitch(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		expected bool
+	}{
+		{name: "unset", value: "", expected: true},
+		{name: "off", value: "false", expected: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			lookup := environment(map[string]string{
+				"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret,
+				"SIGNUP_ENABLED": test.value,
+			})
+
+			settings, err := config.Load(lookup)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.expected, settings.SignUpEnabled)
+		})
+	}
 }
 
 func TestLoadReadsTheSecureEmailChangeSwitch(t *testing.T) {
