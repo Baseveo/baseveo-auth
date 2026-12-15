@@ -11,7 +11,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | Method and route | Body | Response |
 | --- | --- | --- |
 | `POST /signup` | `{"email", "password", "data", "redirect_to"}`; `data`, optional, becomes `user_metadata`; `redirect_to`: see "Emails" | 201 and a session; 202 `{"confirmation_sent": true}` if confirmation is mandatory (the default when SMTP is configured), even for an address already taken |
-| `POST /token?grant_type=password` | `{"email", "password"}` | 200 and a session |
+| `POST /token?grant_type=password` | `{"email", "password"}` | 200 and a session; 429 after 10 failed sign-ins for the address within 15 minutes, see "Errors" |
 | `POST /token?grant_type=refresh_token` | `{"refresh_token"}` | 200 and a new session |
 | `POST /token?grant_type=pkce` | `{"auth_code", "code_verifier"}` | 200 and a session, after an OAuth sign-in |
 | `GET /user` | `Authorization: Bearer <access_token>` header | 200 and the user |
@@ -142,7 +142,7 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 | --- | --- |
 | `invalid_request` | `invalid_json`, `unknown_field`, `invalid_field_type`, `body_too_large` (status 413, over 1 MiB), `unknown_link_type`, `invalid_field_combination`, `invalid_code_challenge`, `invalid_integer`, `empty_update`, `metadata_too_large`, `reserved_metadata_key`, `unknown_scope`, `invalid_duration`, `invalid_boolean`, `unknown_factor_type`, `friendly_name_too_long` |
 | `mfa_verification_failed` | `unknown_challenge` (unknown challenge, or one from another factor or another session), `challenge_expired`, `challenge_used`, `too_many_attempts`, `invalid_code` (wrong code or one already accepted, TOTP or recovery code) |
-| `rate_limited` | `email_sent_recently`, `too_many_code_attempts` (see "Emails"), `too_many_factor_attempts` (see "Second factor"); status 429, with `Retry-After` |
+| `rate_limited` | `email_sent_recently`, `too_many_code_attempts` (see "Emails"), `too_many_factor_attempts` (see "Second factor"), `too_many_sign_in_attempts` (below); status 429, with `Retry-After` |
 | `invalid_grant` | `invalid_credentials` (unknown email or wrong password, without distinction), `unknown_refresh_token`, `refresh_token_expired`, `refresh_token_reused` (the session is then closed), `session_revoked`, `invalid_auth_code`, `code_verifier_mismatch`, `user_not_found` (account deleted between the OAuth code and its exchange) |
 | `invalid_link` | `unknown_link` (unknown link or one replaced by a more recent email), `link_used`, `link_expired`, `invalid_code` (wrong, expired or exhausted code, or unknown address, without distinction) |
 | `weak_password` | `password_too_short` (fewer than `PASSWORD_MIN_LENGTH` characters, 15 by default), `password_too_long` (more than 256 bytes), `password_too_common` (in the embedded list of leaked passwords), `password_contains_email` (contains the address, or the part before `@` from 4 characters) |
@@ -154,6 +154,8 @@ Password rules follow NIST SP 800-63B: length first, no composition rules. The m
 Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `no_verified_factor` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `forbidden`, `user_not_found` and `internal_error`.
 
 A reason is only precise if it reveals nothing about other accounts: a link, a refresh token or an authorization code are random secrets that only their holder can present, whereas an address and a six-digit code can be guessed. The one exception is `too_many_code_attempts`: it tells that someone has been guessing codes, but only to a caller who already knows the address and sends codes for it.
+
+Password sign-in accepts at most 10 failures for one address over any 15 minutes, counted by address whether or not it has an account: beyond that, `POST /token?grant_type=password` answers 429 `rate_limited`, reason `too_many_sign_in_attempts`, with `Retry-After` set to when the oldest failure leaves the window, even for the right password. The answer is the same for an address without an account, so it reveals none. Refused attempts do not count, and the right password clears the count. Other ways to sign in, such as a link by email, keep working meanwhile. The gateway limits each client address too; this limit also slows guesses spread over many addresses.
 
 ## Emails
 

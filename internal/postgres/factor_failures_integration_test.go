@@ -17,7 +17,7 @@ import (
 
 // factorLimit is the per-user limit on wrong second factor and recovery codes, as the service
 // passes it.
-var factorLimit = account.FactorFailureLimit{Maximum: 10, Window: 15 * time.Minute}
+var factorLimit = account.FailureLimit{Maximum: 10, Window: 15 * time.Minute}
 
 // failFactorCodes sends count wrong TOTP codes for the user's factor, one per second from at
 // onwards, opening a new challenge every five codes.
@@ -52,7 +52,7 @@ func TestARightFactorCodeIsRefusedAfterTenWrongOnesInTheStore(t *testing.T) {
 
 	err := verifyWithNewChallenge(t, store, user.ID, sessionID, now.Add(time.Minute))
 
-	var limitError *account.TooManyFactorAttemptsError
+	var limitError *account.AttemptLimitError
 	require.ErrorAs(t, err, &limitError)
 	assert.Equal(t, 14*time.Minute, limitError.RetryAfter)
 }

@@ -859,3 +859,55 @@ func timeOrZero(value *time.Time) time.Time {
 	}
 	return *value
 }
+
+// ReservePasswordAttempt counts a failed sign-in for the address in one transaction that holds
+// an advisory lock on the address, so that concurrent attempts are counted one after the other.
+// A lock on a row would not do: the address may have no account.
+func (store *Store) ReservePasswordAttempt(ctx context.Context, email string, at time.Time, limit account.FailureLimit) error {
+	windowStart := at.Add(-limit.Window)
+	// refusal is returned once the transaction is committed, so that the expired rows stay deleted.
+	var refusal error
+	err := pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
+		refusal = nil
+		_, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('auth.password_failures:' || $1, 0))`, email)
+		if err != nil {
+			return fmt.Errorf("lock address: %w", err)
+		}
+		_, err = transaction.Exec(ctx, `DELETE FROM auth.password_failures WHERE email = $1 AND failed_at <= $2`, email, windowStart)
+		if err != nil {
+			return fmt.Errorf("delete expired password failures: %w", err)
+		}
+		var (
+			failures int
+			oldest   *time.Time
+		)
+		err = transaction.QueryRow(ctx, `SELECT count(*), min(failed_at) FROM auth.password_failures WHERE email = $1`, email).Scan(&failures, &oldest)
+		if err != nil {
+			return fmt.Errorf("count password failures: %w", err)
+		}
+		if failures >= limit.Maximum && oldest != nil {
+			// A refused attempt is not counted: the address would otherwise stay locked for as
+			// long as someone keeps trying.
+			refusal = &account.AttemptLimitError{Kind: account.ErrTooManySignInAttempts, RetryAfter: oldest.Sub(windowStart)}
+			return nil
+		}
+		_, err = transaction.Exec(ctx, `INSERT INTO auth.password_failures (email, failed_at) VALUES ($1, $2)`, email, at)
+		if err != nil {
+			return fmt.Errorf("record password attempt: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return refusal
+}
+
+// ClearPasswordFailures deletes the address's failed sign-ins after its right password.
+func (store *Store) ClearPasswordFailures(ctx context.Context, email string) error {
+	_, err := store.pool.Exec(ctx, `DELETE FROM auth.password_failures WHERE email = $1`, email)
+	if err != nil {
+		return fmt.Errorf("clear password failures: %w", err)
+	}
+	return nil
+}

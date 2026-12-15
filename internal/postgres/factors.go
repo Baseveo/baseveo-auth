@@ -146,7 +146,7 @@ func (store *Store) CreateChallenge(ctx context.Context, newChallenge account.Ne
 // VerifyChallenge locks the user, then the challenge and its factor, so that two concurrent
 // attempts are counted one after the other and a code cannot be accepted twice. A wrong code is
 // committed as an attempt; only the match updates the factor.
-func (store *Store) VerifyChallenge(ctx context.Context, attempt account.ChallengeAttempt, maximumAttempts int, limit account.FactorFailureLimit, check account.CodeCheck) (account.Factor, error) {
+func (store *Store) VerifyChallenge(ctx context.Context, attempt account.ChallengeAttempt, maximumAttempts int, limit account.FailureLimit, check account.CodeCheck) (account.Factor, error) {
 	var (
 		verified account.Factor
 		// refusal is returned once the transaction is committed: returning it from the
@@ -249,7 +249,7 @@ func (store *Store) VerifyChallenge(ctx context.Context, attempt account.Challen
 // lockAndCheckFactorFailures locks the user's row, so that concurrent codes of one user are
 // checked one after the other, deletes their wrong codes older than the window and counts the
 // others. It returns a refusal when they reach the limit, and pgx.ErrNoRows for an unknown user.
-func lockAndCheckFactorFailures(ctx context.Context, transaction pgx.Tx, userID string, at time.Time, limit account.FactorFailureLimit) (*account.TooManyFactorAttemptsError, error) {
+func lockAndCheckFactorFailures(ctx context.Context, transaction pgx.Tx, userID string, at time.Time, limit account.FailureLimit) (*account.AttemptLimitError, error) {
 	err := transaction.QueryRow(ctx, `SELECT true FROM auth.users WHERE id = $1::uuid FOR UPDATE`, userID).Scan(new(bool))
 	if err != nil {
 		return nil, err
@@ -273,7 +273,7 @@ func lockAndCheckFactorFailures(ctx context.Context, transaction pgx.Tx, userID 
 	if failures >= limit.Maximum && oldest != nil {
 		// A refused code is not counted: the user would otherwise stay locked for as long as
 		// someone keeps trying.
-		return &account.TooManyFactorAttemptsError{RetryAfter: oldest.Sub(windowStart)}, nil
+		return &account.AttemptLimitError{Kind: account.ErrTooManyFactorAttempts, RetryAfter: oldest.Sub(windowStart)}, nil
 	}
 	return nil, nil
 }

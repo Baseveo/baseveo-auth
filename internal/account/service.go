@@ -196,6 +196,16 @@ func (service *Service) SignInWithPassword(ctx context.Context, email, password 
 		return SignedIn{}, ErrInvalidCredentials
 	}
 
+	// Counted by address before the account is looked up, so that an unknown address is limited
+	// the same way and the refusal reveals no account.
+	err = service.dependencies.Store.ReservePasswordAttempt(ctx, normalizedEmail, service.dependencies.Now(), passwordFailureLimit)
+	if errors.Is(err, ErrTooManySignInAttempts) {
+		return SignedIn{}, err
+	}
+	if err != nil {
+		return SignedIn{}, fmt.Errorf("reserve password attempt: %w", err)
+	}
+
 	storedUser, err := service.dependencies.Store.FindUserByEmail(ctx, normalizedEmail)
 	if err != nil && !errors.Is(err, ErrUserNotFound) {
 		return SignedIn{}, fmt.Errorf("find user: %w", err)
@@ -214,6 +224,9 @@ func (service *Service) SignInWithPassword(ctx context.Context, email, password 
 	}
 	if !matches {
 		return SignedIn{}, ErrInvalidCredentials
+	}
+	if err := service.dependencies.Store.ClearPasswordFailures(ctx, normalizedEmail); err != nil {
+		return SignedIn{}, fmt.Errorf("clear password failures: %w", err)
 	}
 	service.upgradePasswordHash(ctx, storedUser, password)
 	// Checked only after the password, so that this answer reveals nothing to someone who does not know it.

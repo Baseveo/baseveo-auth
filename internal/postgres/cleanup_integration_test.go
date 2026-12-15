@@ -125,6 +125,20 @@ func TestCleanDeletesEndedTokensAfterTheGracePeriod(t *testing.T) {
 	assert.True(t, exists(t, pool, `SELECT FROM auth.mfa_challenges WHERE expires_at > $1`, now))
 }
 
+func TestCleanDeletesPasswordFailuresAfterTheGracePeriod(t *testing.T) {
+	store, pool := newStoreWithPool(t)
+	exec(t, pool, `
+		INSERT INTO auth.password_failures (email, failed_at)
+		VALUES ('nobody@example.com', $1), ('alice@example.com', $2)`,
+		now.Add(-2*24*time.Hour), now.Add(-time.Minute))
+
+	result, err := store.Clean(t.Context(), cleanupPolicy)
+
+	require.NoError(t, err)
+	assert.Equal(t, cleanup.Result{PasswordFailures: 1}, result)
+	assert.True(t, exists(t, pool, `SELECT FROM auth.password_failures WHERE email = 'alice@example.com'`))
+}
+
 func TestCleanDeletesEndedSessions(t *testing.T) {
 	store, pool := newStoreWithPool(t)
 	longAgo := now.Add(-60 * 24 * time.Hour)
