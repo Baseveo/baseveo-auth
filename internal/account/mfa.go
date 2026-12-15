@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/baseveo/baseveo-auth/internal/accesstoken"
 	"github.com/baseveo/baseveo-auth/internal/totp"
 )
 
@@ -172,6 +173,11 @@ type Caller struct {
 	// AAL is the assurance level of the token: aal1, aal2, or empty for a token issued before
 	// second factors existed, which counts as aal1.
 	AAL string
+}
+
+// NewCaller describes the signed-in user of a request from their access token's claims.
+func NewCaller(claims accesstoken.Claims) Caller {
+	return Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}
 }
 
 // requireAAL2 refuses a sensitive action to a caller who has a verified factor but did not use it

@@ -86,8 +86,8 @@ func TestEmailLinksOpenAnAllowedRedirect(t *testing.T) {
 			name: "email change", linkType: "email_change", redirectTo: "https://app.example.com/settings?tab=account",
 			send: func(t *testing.T, fixture fixture, redirectTo string) {
 				_, claims := signedInAlice(t, fixture)
-				_, err := fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{
-					Email: pointerTo("alice@new.example.com"), RedirectTo: redirectTo,
+				_, err := fixture.service.UpdateUser(t.Context(), account.NewCaller(claims), account.UserUpdate{
+					Email: pointerTo("alice@new.example.com"), RedirectTo: redirectTo, CurrentPassword: alicePassword,
 				})
 				require.NoError(t, err)
 			},
@@ -185,7 +185,7 @@ func TestEmailLinksRefuseRedirectsOutsideTheAllowList(t *testing.T) {
 			errs["resend"] = fixture.service.ResendConfirmation(t.Context(), aliceEmail, test.redirectTo)
 			errs["recovery"] = fixture.service.RequestPasswordRecovery(t.Context(), aliceEmail, test.redirectTo)
 			errs["magic link"] = fixture.service.RequestMagicLink(t.Context(), aliceEmail, true, nil, test.redirectTo)
-			_, errs["email change"] = fixture.service.UpdateUser(t.Context(), account.Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}, account.UserUpdate{
+			_, errs["email change"] = fixture.service.UpdateUser(t.Context(), account.NewCaller(claims), account.UserUpdate{
 				Email: pointerTo("bob@new.example.com"), RedirectTo: test.redirectTo,
 			})
 			_, errs["invitation"] = fixture.service.Invite(t.Context(), "dave@example.com", nil, test.redirectTo)

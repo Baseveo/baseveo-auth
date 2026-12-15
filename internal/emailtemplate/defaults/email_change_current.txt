@@ -1,0 +1,7 @@
+Someone signed in to your account asked to change its email address to {{.NewEmail}}. To confirm the change from this address, open this link:
+
+{{.Link}}
+
+Or enter this code: {{.Code}}
+
+The address changes once both this address and the new one confirm it. The link and the code work once and expire in 24 hours. If you did not ask for this change, do not confirm it, and change your password: this cancels the change and ends every other session.

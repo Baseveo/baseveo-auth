@@ -2,8 +2,10 @@ package account
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
+	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
 )
@@ -17,7 +19,25 @@ type UserUpdate struct {
 	Data Metadata
 	// RedirectTo, when not empty, is the page the email change link opens instead of SITE_URL.
 	RedirectTo string
+	// CurrentPassword and Nonce are the fresh proofs a password or email change may come with
+	// (see requireFreshProof): the user's password, or a code from Reauthenticate.
+	CurrentPassword string
+	Nonce           string
 }
+
+// reauthenticationWindow is how long a fresh proof lets the session change the password or the
+// email address: long enough to type a new password, too short to be kept for later.
+const reauthenticationWindow = 5 * time.Minute
+
+// Errors of reauthentication.
+var (
+	ErrReauthenticationNeeded = errors.New("this change needs a fresh proof: send current_password, " +
+		"or the code of POST /reauthenticate as nonce, or verify a second factor in this session first")
+	ErrReauthenticationNotValid = errors.New("wrong current password, or wrong, used or expired reauthentication code")
+	// ErrOtherAddressMustConfirm answers the first of the two confirmations of a secure email
+	// change.
+	ErrOtherAddressMustConfirm = errors.New("confirmed: the address changes once the link or code sent to the other address is used too")
+)
 
 // UpdateUser applies update for a signed-in user. Every field is checked before anything
 // changes, so that a refused field leaves the account as it was.
@@ -28,7 +48,10 @@ type UserUpdate struct {
 // For an anonymous user, confirming the address converts the account.
 //
 // A user with a verified factor changes their password or address only from an aal2 session,
-// and an anonymous user sets a password only once they have an address.
+// and an anonymous user sets a password only once they have an address. A password or address
+// change also needs a fresh proof (see requireFreshProof), however recent the session, so that a
+// stolen token cannot lock its owner out; an anonymous user giving their first address needs
+// none.
 func (service *Service) UpdateUser(ctx context.Context, caller Caller, update UserUpdate) (User, error) {
 	userID := caller.UserID
 	current, err := service.findActiveUser(ctx, userID)
@@ -68,6 +91,12 @@ func (service *Service) UpdateUser(ctx context.Context, caller Caller, update Us
 			return User{}, err
 		}
 	}
+	// Checked after the fields, so that a refused field does not use up the proof.
+	if (update.Password != nil || update.Email != nil) && !current.IsAnonymous {
+		if err := service.requireFreshProof(ctx, caller, current, update); err != nil {
+			return User{}, err
+		}
+	}
 
 	// The email change goes first: it is the one step that can still be refused, when a link
 	// was sent less than a minute ago.
@@ -95,17 +124,125 @@ func (service *Service) UpdateUser(ctx context.Context, caller Caller, update Us
 	return service.findUser(ctx, userID)
 }
 
-// requestEmailChange sends a link that opens page to newEmail and a notice to the current address, if any, and
-// records the pending address. A link sent less than a minute ago gives ErrTooManyEmails: the caller is
-// signed in and asked for it, so telling them reveals nothing.
+// requireFreshProof accepts a password or address change that comes with a fresh proof of who
+// the caller is, given for this change in this session, whatever the session's age:
+//   - the current password, counted with failed sign-ins (see SignInWithPassword);
+//   - or a code from Reauthenticate, which only works in the session that asked for it;
+//   - or a proof the session made within reauthenticationWindow: a second factor or recovery
+//     code verified in it, or the password recovery link that opened it. Using it clears it,
+//     so that it covers one change.
+//
+// A wrong password or code gives ErrReauthenticationNotValid; no proof gives
+// ErrReauthenticationNeeded.
+func (service *Service) requireFreshProof(ctx context.Context, caller Caller, current User, update UserUpdate) error {
+	now := service.dependencies.Now()
+	switch {
+	case update.CurrentPassword != "":
+		return service.checkCurrentPassword(ctx, current, update.CurrentPassword)
+	case update.Nonce != "":
+		_, err := service.dependencies.Store.UseOneTimeCode(ctx, caller.UserID, PurposeReauthentication, boundCodeHash(caller.SessionID, update.Nonce), now, codeLimits)
+		switch {
+		case errors.Is(err, ErrTooManyCodeAttempts):
+			return err
+		case errors.Is(err, ErrInvalidLink):
+			return ErrReauthenticationNotValid
+		case err != nil:
+			return fmt.Errorf("use reauthentication code: %w", err)
+		}
+		return nil
+	}
+	err := service.dependencies.Store.UseReauthentication(ctx, caller.UserID, caller.SessionID, now.Add(-reauthenticationWindow))
+	if err != nil && !errors.Is(err, ErrReauthenticationNeeded) {
+		return fmt.Errorf("use session reauthentication: %w", err)
+	}
+	return err
+}
+
+// checkCurrentPassword accepts the password of current. A wrong one counts as a failed sign-in
+// of the address, so that a stolen session cannot guess it faster than a sign-in form.
+func (service *Service) checkCurrentPassword(ctx context.Context, current User, password string) error {
+	if len(password) > maximumPasswordBytes {
+		return ErrReauthenticationNotValid
+	}
+	err := service.dependencies.Store.ReservePasswordAttempt(ctx, current.Email, service.dependencies.Now(), passwordFailureLimit)
+	if errors.Is(err, ErrTooManySignInAttempts) {
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("reserve password attempt: %w", err)
+	}
+	stored, err := service.dependencies.Store.FindUserByEmail(ctx, current.Email)
+	if err != nil {
+		return fmt.Errorf("find user: %w", err)
+	}
+	if stored.PasswordHash == "" {
+		// A user who signs in with links or OAuth has no password to give.
+		return ErrReauthenticationNotValid
+	}
+	matches, err := service.dependencies.PasswordHasher.Verify(password, stored.PasswordHash)
+	if err != nil {
+		return fmt.Errorf("verify password: %w", err)
+	}
+	if !matches {
+		return ErrReauthenticationNotValid
+	}
+	if err := service.dependencies.Store.ClearPasswordFailures(ctx, current.Email); err != nil {
+		return fmt.Errorf("clear password failures: %w", err)
+	}
+	return nil
+}
+
+// Reauthenticate emails a six-digit code to the caller's address. Sent back as the nonce of a
+// password or email change from the same session within reauthenticationWindow, it proves the
+// change comes from the owner of the address. A code sent less than a minute ago gives
+// ErrTooManyEmails.
+func (service *Service) Reauthenticate(ctx context.Context, caller Caller) error {
+	if service.dependencies.Mailer == nil {
+		return ErrEmailDisabled
+	}
+	current, err := service.findActiveUser(ctx, caller.UserID)
+	if err != nil {
+		return err
+	}
+	if current.IsAnonymous || current.Email == "" {
+		return ErrAnonymousUser
+	}
+	issued, err := service.issueBoundLink(ctx, current.ID, PurposeReauthentication, current.Email, caller.SessionID, true)
+	if err != nil {
+		return err
+	}
+	if err := service.sendEmail(ctx, emailtemplate.Reauthentication, current.Email, emailtemplate.Data{Email: current.Email, Code: issued.Code}); err != nil {
+		return fmt.Errorf("send reauthentication code: %w", err)
+	}
+	return nil
+}
+
+// requestEmailChange sends a link that opens page to newEmail, records the pending address, and
+// tells the current address, if any. For a secure email change, the current address gets a
+// link that must confirm the change too; otherwise it gets a notice. A link sent less than a
+// minute ago gives ErrTooManyEmails: the caller is signed in and asked for it, so telling them
+// reveals nothing.
 func (service *Service) requestEmailChange(ctx context.Context, current User, newEmail string, page *url.URL) error {
 	issued, err := service.issueLink(ctx, current.ID, PurposeEmailChange, newEmail, true)
 	if err != nil {
 		return err
 	}
+	secure := service.secureEmailChange(current)
+	var issuedForCurrent issuedLink
+	if secure {
+		var token NewOneTimeToken
+		issuedForCurrent, token, err = service.drawLink(current.ID, PurposeEmailChange, current.Email, "")
+		if err != nil {
+			return err
+		}
+		if err := service.dependencies.Store.AddOneTimeToken(ctx, token); err != nil {
+			return fmt.Errorf("save link token for the current address: %w", err)
+		}
+	}
 	now := service.dependencies.Now()
 	_, err = service.dependencies.Store.UpdateUser(ctx, current.ID, func(stored *StoredUser) error {
-		stored.NewEmail = newEmail
+		// A new request starts over: a confirmation of an earlier one no longer counts.
+		stored.NewEmail, stored.EmailChangeConfirmedBy = newEmail, ""
 		return nil
 	}, now)
 	if err != nil {
@@ -119,6 +256,15 @@ func (service *Service) requestEmailChange(ctx context.Context, current User, ne
 		// An anonymous user has no address to warn.
 		return nil
 	}
+	if secure {
+		confirmation := emailtemplate.Data{
+			Email: current.Email, NewEmail: newEmail, Link: service.linkURL(PurposeEmailChange, issuedForCurrent.Token, page), Code: issuedForCurrent.Code,
+		}
+		if err := service.sendEmail(ctx, emailtemplate.EmailChangeCurrent, current.Email, confirmation); err != nil {
+			return fmt.Errorf("send email change link to the current address: %w", err)
+		}
+		return nil
+	}
 	// The notice tells the current address about a change it does not confirm, so that the owner
 	// notices when someone with a stolen session moves the account away.
 	notice := emailtemplate.Data{Email: current.Email, NewEmail: newEmail}
@@ -126,6 +272,26 @@ func (service *Service) requestEmailChange(ctx context.Context, current User, ne
 		return fmt.Errorf("send email change notice: %w", err)
 	}
 	return nil
+}
+
+// secureEmailChange reports whether an email change of user needs both addresses to confirm
+// it. An anonymous user has no current address, so the new one confirms alone.
+func (service *Service) secureEmailChange(user User) bool {
+	return !service.dependencies.SecureEmailChangeDisabled && user.Email != ""
+}
+
+// emailChangeConfirmer tells which address of the pending secure email change of stored a
+// token sent to address confirms. A token sent to neither confirms a change that was replaced
+// or cancelled since, and gives ErrUnknownLink.
+func emailChangeConfirmer(stored StoredUser, address string) (string, error) {
+	switch {
+	case stored.NewEmail != "" && address == stored.NewEmail:
+		return NewAddress, nil
+	case stored.NewEmail != "" && address == stored.Email:
+		return CurrentAddress, nil
+	default:
+		return "", ErrUnknownLink
+	}
 }
 
 // Settings are what an application needs to show the right sign-in options.

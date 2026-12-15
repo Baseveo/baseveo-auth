@@ -44,6 +44,7 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("POST /token", handler.token)
 	router.HandleFunc("GET /user", handler.currentUser)
 	router.HandleFunc("PUT /user", handler.updateUser)
+	router.HandleFunc("POST /reauthenticate", handler.reauthenticate)
 	router.HandleFunc("POST /logout", handler.signOut)
 	router.HandleFunc("POST /verify", handler.verify)
 	router.HandleFunc("POST /resend", handler.resend)
@@ -111,6 +112,15 @@ type updateUserRequest struct {
 	Data     Metadata `json:"data"`
 	// RedirectTo is the page the email change link opens instead of SITE_URL.
 	RedirectTo string `json:"redirect_to"`
+	// CurrentPassword and Nonce, a code from POST /reauthenticate, are fresh proofs that a
+	// password or email change may come with.
+	CurrentPassword string `json:"current_password"`
+	Nonce           string `json:"nonce"`
+}
+
+// messageResponse answers a request that succeeded without anything else to return.
+type messageResponse struct {
+	Message string `json:"message"`
 }
 
 type userResponse struct {
@@ -320,11 +330,30 @@ func (handler *Handler) updateUser(writer http.ResponseWriter, request *http.Req
 		return
 	}
 
-	user, err := handler.service.UpdateUser(request.Context(), callerOf(claims), UserUpdate(body))
+	user, err := handler.service.UpdateUser(request.Context(), NewCaller(claims), UserUpdate(body))
 	switch {
 	case writeCredentialsError(writer, err):
 	case errors.Is(err, ErrInsufficientAAL):
 		writeInsufficientAAL(writer)
+	case errors.Is(err, ErrReauthenticationNeeded):
+		httperror.Write(writer, http.StatusUnauthorized, httperror.Response{
+			Error: "reauthentication_needed", Message: ErrReauthenticationNeeded.Error(), Expected: []string{"current_password", "nonce"},
+		})
+	case errors.Is(err, ErrReauthenticationNotValid):
+		parameter := "nonce"
+		if body.CurrentPassword != "" {
+			parameter = "current_password"
+		}
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+			Error: "reauthentication_not_valid", Message: ErrReauthenticationNotValid.Error(), Parameter: parameter,
+		})
+	case errors.Is(err, ErrTooManyCodeAttempts):
+		writeTooManyCodeAttempts(writer, err)
+	case errors.Is(err, ErrTooManySignInAttempts):
+		writeRetryAfter(writer, err)
+		httperror.Write(writer, http.StatusTooManyRequests, httperror.Response{
+			Error: "rate_limited", Reason: "too_many_sign_in_attempts", Message: ErrTooManySignInAttempts.Error(),
+		})
 	case errors.Is(err, ErrAnonymousUser):
 		httperror.Write(writer, http.StatusUnprocessableEntity, httperror.Response{
 			Error: "anonymous_user", Message: "give an email address and confirm it before choosing a password", Parameter: "password",
@@ -344,6 +373,34 @@ func (handler *Handler) updateUser(writer http.ResponseWriter, request *http.Req
 		writeInternalError(writer, request, err)
 	default:
 		writeJSON(writer, http.StatusOK, newUserResponse(user))
+	}
+}
+
+// reauthenticate emails the caller a code that a password or email change accepts as nonce.
+func (handler *Handler) reauthenticate(writer http.ResponseWriter, request *http.Request) {
+	claims, authenticated := handler.authenticate(writer, request)
+	if !authenticated {
+		return
+	}
+
+	err := handler.service.Reauthenticate(request.Context(), NewCaller(claims))
+	switch {
+	case errors.Is(err, ErrEmailDisabled):
+		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())
+	case errors.Is(err, ErrAnonymousUser):
+		writeError(writer, http.StatusUnprocessableEntity, "anonymous_user", "an anonymous user has no address to send a code to")
+	case errors.Is(err, ErrTooManyEmails):
+		seconds := strconv.Itoa(int(minimumEmailInterval.Seconds()))
+		writer.Header().Set("Retry-After", seconds)
+		httperror.Write(writer, http.StatusTooManyRequests, httperror.Response{
+			Error: "rate_limited", Reason: "email_sent_recently", Message: "a reauthentication code was sent less than " + seconds + " seconds ago",
+		})
+	case errors.Is(err, ErrUserNotFound):
+		writeUnauthorized(writer, "user_not_found")
+	case err != nil:
+		writeInternalError(writer, request, err)
+	default:
+		writer.WriteHeader(http.StatusAccepted)
 	}
 }
 
@@ -391,6 +448,9 @@ func (handler *Handler) verify(writer http.ResponseWriter, request *http.Request
 		httperror.Write(writer, http.StatusConflict, httperror.Response{Error: "email_taken", Message: ErrEmailTaken.Error()})
 	case errors.Is(err, ErrUserBanned):
 		writeError(writer, http.StatusForbidden, "user_banned", ErrUserBanned.Error())
+	case errors.Is(err, ErrOtherAddressMustConfirm):
+		// The first of the two addresses of a secure email change: no session yet.
+		writeJSON(writer, http.StatusOK, messageResponse{Message: ErrOtherAddressMustConfirm.Error()})
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:

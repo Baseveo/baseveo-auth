@@ -104,14 +104,15 @@ func run() error {
 	}
 	store := postgres.NewStore(pool)
 	dependencies := account.Dependencies{
-		Store:                  store,
-		PasswordHasher:         password.NewHasher(password.RecommendedParameters, rand.Reader, maximumConcurrentHashes),
-		AccessTokens:           accessTokens,
-		RefreshTokenLifetime:   settings.RefreshTokenLifetime,
-		Now:                    time.Now,
-		Random:                 rand.Reader,
-		AnonymousSignInEnabled: settings.AnonymousSignInEnabled,
-		PasswordMinLength:      settings.PasswordMinLength,
+		Store:                     store,
+		PasswordHasher:            password.NewHasher(password.RecommendedParameters, rand.Reader, maximumConcurrentHashes),
+		AccessTokens:              accessTokens,
+		RefreshTokenLifetime:      settings.RefreshTokenLifetime,
+		Now:                       time.Now,
+		Random:                    rand.Reader,
+		AnonymousSignInEnabled:    settings.AnonymousSignInEnabled,
+		PasswordMinLength:         settings.PasswordMinLength,
+		SecureEmailChangeDisabled: !settings.SecureEmailChangeEnabled,
 	}
 	// Assigned only when set: a nil *encryption.Key inside the interface would not compare to nil.
 	if settings.MFAKey != nil {

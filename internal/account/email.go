@@ -20,6 +20,8 @@ const (
 	magicLinkLifetime         = time.Hour
 	emailChangeLifetime       = 24 * time.Hour
 	invitationLifetime        = 24 * time.Hour
+	// reauthenticationLifetime is how long a reauthentication code works.
+	reauthenticationLifetime = reauthenticationWindow
 	// minimumEmailInterval keeps anyone from flooding a mailbox by asking for links in a loop,
 	// and bounds how fast codes can be guessed.
 	minimumEmailInterval = time.Minute
@@ -109,11 +111,27 @@ func (service *Service) VerifyCode(ctx context.Context, purpose Purpose, email, 
 // completeVerification confirms the address, since the link or code proves access to the
 // mailbox, and opens a session. Only the link sent at the account's own sign-up keeps what the
 // account had before (see claimAddress). An email change moves the account to the address the
-// token was sent to.
+// token was sent to, or, for a secure email change, to the new address once both addresses
+// have confirmed it: the first of the two gives ErrOtherAddressMustConfirm and no session.
 func (service *Service) completeVerification(ctx context.Context, used UsedOneTimeToken, purpose Purpose, method string, now time.Time) (SignedIn, error) {
 	if purpose == PurposeEmailChange {
+		otherAddressMustConfirm, converted := false, false
 		user, err := service.dependencies.Store.UpdateUser(ctx, used.UserID, func(stored *StoredUser) error {
-			stored.Email, stored.NewEmail = used.Email, ""
+			otherAddressMustConfirm, converted = false, stored.IsAnonymous
+			newEmail := used.Email
+			if service.secureEmailChange(stored.User) {
+				confirmedBy, err := emailChangeConfirmer(*stored, used.Email)
+				if err != nil {
+					return err
+				}
+				if stored.EmailChangeConfirmedBy == "" || stored.EmailChangeConfirmedBy == confirmedBy {
+					stored.EmailChangeConfirmedBy = confirmedBy
+					otherAddressMustConfirm = true
+					return nil
+				}
+				newEmail = stored.NewEmail
+			}
+			stored.Email, stored.NewEmail, stored.EmailChangeConfirmedBy = newEmail, "", ""
 			if stored.EmailConfirmedAt.IsZero() {
 				stored.EmailConfirmedAt = now
 			}
@@ -121,13 +139,19 @@ func (service *Service) completeVerification(ctx context.Context, used UsedOneTi
 			stored.IsAnonymous = false
 			return nil
 		}, now)
-		if errors.Is(err, ErrEmailTaken) {
+		switch {
+		case errors.Is(err, ErrEmailTaken):
 			return SignedIn{}, ErrEmailTaken
-		}
-		if err != nil {
+		case errors.Is(err, ErrInvalidLink):
+			return SignedIn{}, err
+		case err != nil:
 			return SignedIn{}, fmt.Errorf("change email: %w", err)
+		case otherAddressMustConfirm:
+			return SignedIn{}, ErrOtherAddressMustConfirm
 		}
-		return service.openSession(ctx, user, EmailProvider, method)
+		// An anonymous user who has just confirmed their first address may choose a password
+		// without another proof.
+		return service.openSessionWithProof(ctx, user, EmailProvider, method, converted)
 	}
 
 	user, err := service.findUser(ctx, used.UserID)
@@ -143,7 +167,9 @@ func (service *Service) completeVerification(ctx context.Context, used UsedOneTi
 	if user.EmailConfirmedAt.IsZero() {
 		user.EmailConfirmedAt = now
 	}
-	return service.openSession(ctx, user, EmailProvider, method)
+	// A recovery or invitation link is a fresh proof of the address: its session may set the
+	// password without another one.
+	return service.openSessionWithProof(ctx, user, EmailProvider, method, purpose == PurposePasswordRecovery || purpose == PurposeInvite)
 }
 
 // claimAddress records that the owner of the mailbox proved access to it.
@@ -309,7 +335,7 @@ func (service *Service) cancelEmailChange(ctx context.Context, userID string, no
 		return fmt.Errorf("delete email change links: %w", err)
 	}
 	_, err := service.dependencies.Store.UpdateUser(ctx, userID, func(stored *StoredUser) error {
-		stored.NewEmail = ""
+		stored.NewEmail, stored.EmailChangeConfirmedBy = "", ""
 		return nil
 	}, now)
 	if err != nil {
@@ -367,37 +393,61 @@ type issuedLink struct {
 // email_change token confirms. With throttled, a token of the same purpose created less than a
 // minute ago gives ErrTooManyEmails; administrators generating links are not throttled.
 func (service *Service) issueLink(ctx context.Context, userID string, purpose Purpose, address string, throttled bool) (issuedLink, error) {
-	token, err := service.randomToken()
-	if err != nil {
-		return issuedLink{}, fmt.Errorf("generate link token: %w", err)
-	}
-	code, err := service.randomCode()
-	if err != nil {
-		return issuedLink{}, fmt.Errorf("generate code: %w", err)
-	}
+	return service.issueBoundLink(ctx, userID, purpose, address, "", throttled)
+}
 
-	now := service.dependencies.Now()
-	// A token is never created after now, so throttling from now throttles nothing.
-	throttleSince := now
-	if throttled {
-		throttleSince = now.Add(-minimumEmailInterval)
+// issueBoundLink is issueLink with a code that only matches together with codeBinding (see
+// boundCodeHash); an empty codeBinding gives a code that matches alone.
+func (service *Service) issueBoundLink(ctx context.Context, userID string, purpose Purpose, address, codeBinding string, throttled bool) (issuedLink, error) {
+	issued, token, err := service.drawLink(userID, purpose, address, codeBinding)
+	if err != nil {
+		return issuedLink{}, err
 	}
-	err = service.dependencies.Store.SaveOneTimeToken(ctx, NewOneTimeToken{
-		Hash:      hashToken(token),
-		CodeHash:  hashToken(code),
-		UserID:    userID,
-		Purpose:   purpose,
-		Email:     address,
-		CreatedAt: now,
-		ExpiresAt: now.Add(linkLifetime(purpose)),
-	}, throttleSince)
+	// A token is never created after now, so throttling from now throttles nothing.
+	throttleSince := token.CreatedAt
+	if throttled {
+		throttleSince = token.CreatedAt.Add(-minimumEmailInterval)
+	}
+	err = service.dependencies.Store.SaveOneTimeToken(ctx, token, throttleSince)
 	if errors.Is(err, ErrTooManyEmails) {
 		return issuedLink{}, ErrTooManyEmails
 	}
 	if err != nil {
 		return issuedLink{}, fmt.Errorf("save link token: %w", err)
 	}
-	return issuedLink{Token: token, Code: code}, nil
+	return issued, nil
+}
+
+// drawLink draws a one-time token and code for the user, and what the store keeps of them.
+func (service *Service) drawLink(userID string, purpose Purpose, address, codeBinding string) (issuedLink, NewOneTimeToken, error) {
+	token, err := service.randomToken()
+	if err != nil {
+		return issuedLink{}, NewOneTimeToken{}, fmt.Errorf("generate link token: %w", err)
+	}
+	code, err := service.randomCode()
+	if err != nil {
+		return issuedLink{}, NewOneTimeToken{}, fmt.Errorf("generate code: %w", err)
+	}
+	now := service.dependencies.Now()
+	return issuedLink{Token: token, Code: code}, NewOneTimeToken{
+		Hash:      hashToken(token),
+		CodeHash:  boundCodeHash(codeBinding, code),
+		UserID:    userID,
+		Purpose:   purpose,
+		Email:     address,
+		CreatedAt: now,
+		ExpiresAt: now.Add(linkLifetime(purpose)),
+	}, nil
+}
+
+// boundCodeHash hashes code together with binding, so that the stored code only matches when
+// the same binding comes with it: a reauthentication code is bound to the session that asked
+// for it. An empty binding hashes the code alone.
+func boundCodeHash(binding, code string) []byte {
+	if binding == "" {
+		return hashToken(code)
+	}
+	return hashToken(binding + "/" + code)
 }
 
 // randomCode draws a uniform six-digit code, leading zeros included.
@@ -419,6 +469,8 @@ func linkLifetime(purpose Purpose) time.Duration {
 		return emailChangeLifetime
 	case PurposeInvite:
 		return invitationLifetime
+	case PurposeReauthentication:
+		return reauthenticationLifetime
 	default:
 		return emailConfirmationLifetime
 	}
