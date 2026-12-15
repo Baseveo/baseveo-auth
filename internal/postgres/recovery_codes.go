@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -60,21 +61,39 @@ func (store *Store) DescribeRecoveryCodes(ctx context.Context, userID string) (a
 	return codes, nil
 }
 
-// UseRecoveryCode marks an unused code used in one statement: of two concurrent uses, the second
-// finds it used.
-func (store *Store) UseRecoveryCode(ctx context.Context, userID string, digest []byte, at time.Time) error {
-	tag, err := store.pool.Exec(ctx, `
-		UPDATE auth.mfa_recovery_codes SET used_at = $3
-		WHERE user_id = $1::uuid AND digest = $2 AND used_at IS NULL`,
-		userID, digest, at)
-	if isInvalidID(err) {
-		return account.ErrWrongRecoveryCode
-	}
+// UseRecoveryCode locks the user, so that their codes are checked one after the other, then marks
+// an unused code used in one statement: of two concurrent uses, the second finds it used.
+func (store *Store) UseRecoveryCode(ctx context.Context, userID string, digest []byte, at time.Time, limit account.FactorFailureLimit) error {
+	// refusal is returned once the transaction is committed, so that the wrong code is counted.
+	var refusal error
+	err := pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
+		refusal = nil
+		limitError, err := lockAndCheckFactorFailures(ctx, transaction, userID, at, limit)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) || isInvalidID(err) {
+				return account.ErrWrongRecoveryCode
+			}
+			return err
+		}
+		if limitError != nil {
+			refusal = limitError
+			return nil
+		}
+		tag, err := transaction.Exec(ctx, `
+			UPDATE auth.mfa_recovery_codes SET used_at = $3
+			WHERE user_id = $1::uuid AND digest = $2 AND used_at IS NULL`,
+			userID, digest, at)
+		if err != nil {
+			return fmt.Errorf("use recovery code: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			refusal = account.ErrWrongRecoveryCode
+			return recordFactorFailure(ctx, transaction, userID, at)
+		}
+		return clearFactorFailures(ctx, transaction, userID)
+	})
 	if err != nil {
-		return fmt.Errorf("use recovery code: %w", err)
+		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return account.ErrWrongRecoveryCode
-	}
-	return nil
+	return refusal
 }

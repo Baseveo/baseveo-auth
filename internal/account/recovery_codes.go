@@ -44,9 +44,12 @@ type RecoveryCodeStore interface {
 	ReplaceRecoveryCodes(ctx context.Context, userID string, digests [][]byte, createdAt time.Time) error
 	// DescribeRecoveryCodes counts the user's unused codes.
 	DescribeRecoveryCodes(ctx context.Context, userID string) (RecoveryCodes, error)
-	// UseRecoveryCode marks the user's unused code with this digest used, or returns
-	// ErrWrongRecoveryCode. Two concurrent uses of one code cannot both succeed.
-	UseRecoveryCode(ctx context.Context, userID string, digest []byte, at time.Time) error
+	// UseRecoveryCode marks the user's unused code with this digest used and clears the user's
+	// wrong codes, or counts a wrong code for the user and returns ErrWrongRecoveryCode. Two
+	// concurrent uses of one code cannot both succeed. When the user already has limit.Maximum
+	// wrong codes within limit.Window, it gives a *TooManyFactorAttemptsError instead and counts
+	// nothing.
+	UseRecoveryCode(ctx context.Context, userID string, digest []byte, at time.Time, limit FactorFailureLimit) error
 }
 
 // GenerateRecoveryCodes draws new recovery codes for the caller, replacing the previous ones, and
@@ -121,8 +124,8 @@ func (service *Service) VerifyRecoveryCode(ctx context.Context, caller Caller, c
 		return SignedIn{}, ErrWrongRecoveryCode
 	}
 	now := service.dependencies.Now()
-	err := service.dependencies.Store.UseRecoveryCode(ctx, caller.UserID, service.recoveryCodeDigest(caller.UserID, normalized), now)
-	if errors.Is(err, ErrMFAVerificationFailed) {
+	err := service.dependencies.Store.UseRecoveryCode(ctx, caller.UserID, service.recoveryCodeDigest(caller.UserID, normalized), now, factorFailureLimit)
+	if errors.Is(err, ErrMFAVerificationFailed) || errors.Is(err, ErrTooManyFactorAttempts) {
 		return SignedIn{}, err
 	}
 	if err != nil {

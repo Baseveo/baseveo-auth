@@ -53,14 +53,22 @@ func (store *memoryStore) DescribeRecoveryCodes(_ context.Context, userID string
 	return codes, nil
 }
 
-func (store *memoryStore) UseRecoveryCode(_ context.Context, userID string, digest []byte, _ time.Time) error {
+func (store *memoryStore) UseRecoveryCode(_ context.Context, userID string, digest []byte, at time.Time, limit account.FactorFailureLimit) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
+	if _, found := store.users[userID]; !found {
+		return account.ErrWrongRecoveryCode
+	}
+	if err := store.checkFactorFailures(userID, at, limit); err != nil {
+		return err
+	}
 	for _, code := range store.recoveryCodes[userID] {
 		if !code.used && bytes.Equal(code.digest, digest) {
 			code.used = true
+			delete(store.factorFailures, userID)
 			return nil
 		}
 	}
+	store.factorFailures[userID] = append(store.factorFailures[userID], at)
 	return account.ErrWrongRecoveryCode
 }

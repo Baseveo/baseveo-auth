@@ -164,11 +164,13 @@ type memoryStore struct {
 	refreshTokens map[string]*memoryRefreshToken
 	oneTimeTokens map[string]*memoryOneTimeToken
 	// codeFailures holds, by user ID, when each failed email code was tried.
-	codeFailures  map[string][]time.Time
-	oauth         memoryOAuth
-	factors       map[string]*account.StoredFactor
-	challenges    map[string]*memoryChallenge
-	recoveryCodes map[string][]*memoryRecoveryCode
+	codeFailures map[string][]time.Time
+	// factorFailures holds, by user ID, when each wrong second factor or recovery code was tried.
+	factorFailures map[string][]time.Time
+	oauth          memoryOAuth
+	factors        map[string]*account.StoredFactor
+	challenges     map[string]*memoryChallenge
+	recoveryCodes  map[string][]*memoryRecoveryCode
 }
 
 type memoryOneTimeToken struct {
@@ -201,15 +203,16 @@ type memoryRefreshToken struct {
 
 func newMemoryStore() *memoryStore {
 	return &memoryStore{
-		users:         map[string]account.StoredUser{},
-		sessions:      map[string]*memorySession{},
-		refreshTokens: map[string]*memoryRefreshToken{},
-		oneTimeTokens: map[string]*memoryOneTimeToken{},
-		codeFailures:  map[string][]time.Time{},
-		oauth:         newMemoryOAuth(),
-		factors:       map[string]*account.StoredFactor{},
-		challenges:    map[string]*memoryChallenge{},
-		recoveryCodes: map[string][]*memoryRecoveryCode{},
+		users:          map[string]account.StoredUser{},
+		sessions:       map[string]*memorySession{},
+		refreshTokens:  map[string]*memoryRefreshToken{},
+		oneTimeTokens:  map[string]*memoryOneTimeToken{},
+		codeFailures:   map[string][]time.Time{},
+		factorFailures: map[string][]time.Time{},
+		oauth:          newMemoryOAuth(),
+		factors:        map[string]*account.StoredFactor{},
+		challenges:     map[string]*memoryChallenge{},
+		recoveryCodes:  map[string][]*memoryRecoveryCode{},
 	}
 }
 
