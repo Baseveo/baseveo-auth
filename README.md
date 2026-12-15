@@ -47,6 +47,8 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 
 The `/admin` and `/invite` routes serve Studio and server code. They only accept the `service_role` role, read from the `X-Baseveo-Role` header set by the gateway: 401 `missing_identity` without this header, 403 `forbidden` for `anon` or a signed-in user. The list goes from newest to oldest; `email` filters on part of the address, case-insensitively; `anonymous=true` keeps only anonymous users, `false` only the others; `per_page` is at most 1000. Creating a user applies the same rules as sign-up. Deleting a user deletes their sessions: their refresh tokens stop working, but their access tokens stay valid until they expire.
 
+Access tokens are checked by signature alone, without a database lookup, so signing out, banning a user or deleting them ends their sessions but not the access tokens already issued: those stay valid until they expire, 15 minutes by default (`ACCESS_TOKEN_LIFETIME`). Shorten that lifetime when a ban or sign-out must take effect sooner.
+
 `PUT /admin/users/{id}` only changes the fields sent:
 
 - `email` applies immediately and counts as confirmed; it converts an anonymous user, for whom a `password` alone is refused (422 `anonymous_user`);
@@ -244,7 +246,7 @@ Any OpenID Connect provider (Keycloak, Authentik, Okta, Auth0, Zitadel, Dex, an 
 
 - The service reads `ISSUER/.well-known/openid-configuration` at the first sign-in, not at startup, so it starts while the provider is down. The document must name the same issuer, and its endpoints must be https. It is read again every hour; if the provider does not answer, the previous document stays in use.
 - The account comes from the ID token, whose signature is checked against the provider's keys (`jwks_uri`): RSA (RS*, PS*, 2048 bits at least), ECDSA (ES256, ES384, ES512) or Ed25519; never `none` or HMAC. The service also checks the issuer, the audience (the client ID), the authorized party, the expiry, the issue time (one minute of leeway) and the nonce of this sign-in. A key ID it does not know makes it read the keys again, at most once a minute, so key rotations need no restart.
-- `sub` identifies the account at the provider. The address and `email_verified` come from the ID token, or from the userinfo endpoint when the ID token has no address. As for the other providers, only an address marked as verified can reach an existing account.
+- `sub` identifies the account at the provider. The address and `email_verified` come from the ID token, or from the userinfo endpoint when the ID token has no address. As for the other providers, only an address marked as verified can reach an existing account. The provider's `email_verified` is trusted as given: configure only a provider that verifies the addresses it vouches for, since its flag decides whether a sign-in joins an existing account with the same address.
 - The client authenticates with `client_secret_basic`, or with `client_secret_post` when the provider supports only that.
 - A provider's identities are stored under its name: renaming it in `OAUTH_OIDC_PROVIDERS` unlinks the accounts that signed in with it.
 
