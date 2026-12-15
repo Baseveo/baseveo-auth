@@ -67,7 +67,7 @@ func TestFriendlyNamesAreUniqueAmongAUsersFactors(t *testing.T) {
 	createFactor(t, store, user.ID, firstFactorID, "Phone")
 	challenge, err := store.CreateChallenge(t.Context(), account.NewChallenge{FactorID: firstFactorID, SessionID: sessionID, CreatedAt: now, ExpiresAt: now.Add(time.Minute)})
 	require.NoError(t, err)
-	_, err = store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: challenge.ID, SessionID: sessionID, At: now}, 5, matchStep(1))
+	_, err = store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: challenge.ID, SessionID: sessionID, At: now}, 5, factorLimit, matchStep(1))
 	require.NoError(t, err)
 
 	_, err = store.CreateFactor(t.Context(), account.NewFactor{ID: secondFactorID, UserID: user.ID, FriendlyName: "Phone", SealedSecret: []byte("sealed"), CreatedAt: now}, 10)
@@ -93,7 +93,7 @@ func TestARightCodeVerifiesTheFactorAndRecordsItsStep(t *testing.T) {
 	require.NoError(t, err)
 	later := now.Add(time.Second)
 
-	verified, err := store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: challenge.ID, SessionID: sessionID, At: later}, 5, matchStep(42))
+	verified, err := store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: challenge.ID, SessionID: sessionID, At: later}, 5, factorLimit, matchStep(42))
 
 	require.NoError(t, err)
 	assert.Equal(t, account.FactorVerified, verified.Status)
@@ -110,10 +110,10 @@ func TestAChallengeIsUsedOnce(t *testing.T) {
 	challenge, err := store.CreateChallenge(t.Context(), account.NewChallenge{FactorID: firstFactorID, SessionID: sessionID, CreatedAt: now, ExpiresAt: now.Add(time.Minute)})
 	require.NoError(t, err)
 	attempt := account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: challenge.ID, SessionID: sessionID, At: now}
-	_, err = store.VerifyChallenge(t.Context(), attempt, 5, matchStep(1))
+	_, err = store.VerifyChallenge(t.Context(), attempt, 5, factorLimit, matchStep(1))
 	require.NoError(t, err)
 
-	_, err = store.VerifyChallenge(t.Context(), attempt, 5, matchStep(2))
+	_, err = store.VerifyChallenge(t.Context(), attempt, 5, factorLimit, matchStep(2))
 
 	assert.ErrorIs(t, err, account.ErrChallengeUsed)
 }
@@ -125,10 +125,10 @@ func TestWrongCodesAreCountedUntilTheChallengeIsExhausted(t *testing.T) {
 	challenge, err := store.CreateChallenge(t.Context(), account.NewChallenge{FactorID: firstFactorID, SessionID: sessionID, CreatedAt: now, ExpiresAt: now.Add(time.Minute)})
 	require.NoError(t, err)
 	attempt := account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: challenge.ID, SessionID: sessionID, At: now}
-	_, firstErr := store.VerifyChallenge(t.Context(), attempt, 2, noMatch)
-	_, secondErr := store.VerifyChallenge(t.Context(), attempt, 2, noMatch)
+	_, firstErr := store.VerifyChallenge(t.Context(), attempt, 2, factorLimit, noMatch)
+	_, secondErr := store.VerifyChallenge(t.Context(), attempt, 2, factorLimit, noMatch)
 
-	_, err = store.VerifyChallenge(t.Context(), attempt, 2, matchStep(1))
+	_, err = store.VerifyChallenge(t.Context(), attempt, 2, factorLimit, matchStep(1))
 
 	require.ErrorIs(t, firstErr, account.ErrWrongTOTPCode)
 	require.ErrorIs(t, secondErr, account.ErrWrongTOTPCode)
@@ -142,7 +142,7 @@ func TestAnExpiredChallengeIsRefused(t *testing.T) {
 	challenge, err := store.CreateChallenge(t.Context(), account.NewChallenge{FactorID: firstFactorID, SessionID: sessionID, CreatedAt: now, ExpiresAt: now.Add(time.Minute)})
 	require.NoError(t, err)
 
-	_, err = store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: challenge.ID, SessionID: sessionID, At: now.Add(time.Minute)}, 5, matchStep(1))
+	_, err = store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: challenge.ID, SessionID: sessionID, At: now.Add(time.Minute)}, 5, factorLimit, matchStep(1))
 
 	assert.ErrorIs(t, err, account.ErrChallengeExpired)
 }
@@ -155,7 +155,7 @@ func TestAChallengeOfAnotherSessionIsUnknown(t *testing.T) {
 	challenge, err := store.CreateChallenge(t.Context(), account.NewChallenge{FactorID: firstFactorID, SessionID: sessionID, CreatedAt: now, ExpiresAt: now.Add(time.Minute)})
 	require.NoError(t, err)
 
-	_, err = store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: challenge.ID, SessionID: otherSessionID, At: now}, 5, matchStep(1))
+	_, err = store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: challenge.ID, SessionID: otherSessionID, At: now}, 5, factorLimit, matchStep(1))
 
 	assert.ErrorIs(t, err, account.ErrUnknownChallenge)
 }
@@ -165,7 +165,7 @@ func TestAnInvalidChallengeIDIsUnknown(t *testing.T) {
 	user, sessionID := createUserWithSession(t, store)
 	createFactor(t, store, user.ID, firstFactorID, "Phone")
 
-	_, err := store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: "nope", SessionID: sessionID, At: now}, 5, matchStep(1))
+	_, err := store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: "nope", SessionID: sessionID, At: now}, 5, factorLimit, matchStep(1))
 
 	assert.ErrorIs(t, err, account.ErrUnknownChallenge)
 }

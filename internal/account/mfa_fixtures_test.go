@@ -117,9 +117,15 @@ func (store *memoryStore) CreateChallenge(_ context.Context, challenge account.N
 	return account.Challenge{ID: id, ExpiresAt: challenge.ExpiresAt}, nil
 }
 
-func (store *memoryStore) VerifyChallenge(_ context.Context, attempt account.ChallengeAttempt, maximumAttempts int, check account.CodeCheck) (account.Factor, error) {
+func (store *memoryStore) VerifyChallenge(_ context.Context, attempt account.ChallengeAttempt, maximumAttempts int, limit account.FactorFailureLimit, check account.CodeCheck) (account.Factor, error) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
+	if _, found := store.users[attempt.UserID]; !found {
+		return account.Factor{}, account.ErrUnknownChallenge
+	}
+	if err := store.checkFactorFailures(attempt.UserID, attempt.At, limit); err != nil {
+		return account.Factor{}, err
+	}
 	challenge, found := store.challenges[attempt.ChallengeID]
 	factor, factorFound := store.factors[attempt.FactorID]
 	switch {
@@ -139,8 +145,10 @@ func (store *memoryStore) VerifyChallenge(_ context.Context, attempt account.Cha
 	}
 	if !matched {
 		challenge.failedAttempts++
+		store.factorFailures[attempt.UserID] = append(store.factorFailures[attempt.UserID], attempt.At)
 		return account.Factor{}, account.ErrWrongTOTPCode
 	}
+	delete(store.factorFailures, attempt.UserID)
 	challenge.used = true
 	factor.LastUsedStep = step
 	if factor.Status != account.FactorVerified {
@@ -148,4 +156,16 @@ func (store *memoryStore) VerifyChallenge(_ context.Context, attempt account.Cha
 	}
 	store.syncFactors(factor.UserID)
 	return factor.Factor, nil
+}
+
+// checkFactorFailures drops the user's wrong codes older than the window, then refuses when the
+// remaining ones reach the limit, as the Postgres store does. The caller holds the mutex.
+func (store *memoryStore) checkFactorFailures(userID string, at time.Time, limit account.FactorFailureLimit) error {
+	windowStart := at.Add(-limit.Window)
+	failures := slices.DeleteFunc(store.factorFailures[userID], func(failedAt time.Time) bool { return !failedAt.After(windowStart) })
+	store.factorFailures[userID] = failures
+	if len(failures) >= limit.Maximum {
+		return &account.TooManyFactorAttemptsError{RetryAfter: slices.MinFunc(failures, time.Time.Compare).Sub(windowStart)}
+	}
+	return nil
 }

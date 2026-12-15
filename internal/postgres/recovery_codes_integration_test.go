@@ -22,7 +22,7 @@ func createVerifiedFactor(t *testing.T, store *postgres.Store, userID, sessionID
 	createFactor(t, store, userID, factorID, friendlyName)
 	challenge, err := store.CreateChallenge(t.Context(), account.NewChallenge{FactorID: factorID, SessionID: sessionID, CreatedAt: now, ExpiresAt: now.Add(time.Minute)})
 	require.NoError(t, err)
-	_, err = store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: userID, FactorID: factorID, ChallengeID: challenge.ID, SessionID: sessionID, At: now}, 5, matchStep(1))
+	_, err = store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: userID, FactorID: factorID, ChallengeID: challenge.ID, SessionID: sessionID, At: now}, 5, factorLimit, matchStep(1))
 	require.NoError(t, err)
 }
 
@@ -42,8 +42,8 @@ func TestStoredRecoveryCodesAreCountedAndUsedOnce(t *testing.T) {
 	createVerifiedFactor(t, store, user.ID, sessionID, firstFactorID, "Phone")
 	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, recoveryDigests, now))
 
-	require.NoError(t, store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-2"), now))
-	again := store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-2"), now)
+	require.NoError(t, store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-2"), now, factorLimit))
+	again := store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-2"), now, factorLimit)
 	codes, err := store.DescribeRecoveryCodes(t.Context(), user.ID)
 
 	require.ErrorIs(t, again, account.ErrWrongRecoveryCode)
@@ -60,7 +60,7 @@ func TestReplacingRecoveryCodesRemovesThePreviousOnes(t *testing.T) {
 
 	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, [][]byte{[]byte("digest-4")}, now.Add(time.Hour)))
 
-	require.ErrorIs(t, store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-1"), now), account.ErrWrongRecoveryCode)
+	require.ErrorIs(t, store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-1"), now, factorLimit), account.ErrWrongRecoveryCode)
 	codes, err := store.DescribeRecoveryCodes(t.Context(), user.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 1, codes.Remaining)
@@ -90,7 +90,7 @@ func TestARecoveryCodeUsedConcurrentlyWorksOnce(t *testing.T) {
 	)
 	for range 5 {
 		group.Go(func() {
-			if store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-1"), now) == nil {
+			if store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-1"), now, factorLimit) == nil {
 				mutex.Lock()
 				successes++
 				mutex.Unlock()

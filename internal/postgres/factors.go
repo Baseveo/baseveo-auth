@@ -143,21 +143,36 @@ func (store *Store) CreateChallenge(ctx context.Context, newChallenge account.Ne
 	return challenge, nil
 }
 
-// VerifyChallenge locks the challenge and its factor, so that two concurrent attempts are counted
-// one after the other and a code cannot be accepted twice. A wrong code is committed as an
-// attempt; only the match updates the factor.
-func (store *Store) VerifyChallenge(ctx context.Context, attempt account.ChallengeAttempt, maximumAttempts int, check account.CodeCheck) (account.Factor, error) {
+// VerifyChallenge locks the user, then the challenge and its factor, so that two concurrent
+// attempts are counted one after the other and a code cannot be accepted twice. A wrong code is
+// committed as an attempt; only the match updates the factor.
+func (store *Store) VerifyChallenge(ctx context.Context, attempt account.ChallengeAttempt, maximumAttempts int, limit account.FactorFailureLimit, check account.CodeCheck) (account.Factor, error) {
 	var (
 		verified account.Factor
-		wrong    bool
+		// refusal is returned once the transaction is committed: returning it from the
+		// transaction would roll back the wrong code just recorded and the expired rows deleted.
+		refusal error
 	)
 	err := pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
+		refusal = nil
+		limitError, err := lockAndCheckFactorFailures(ctx, transaction, attempt.UserID, attempt.At, limit)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) || isInvalidID(err) {
+				return account.ErrUnknownChallenge
+			}
+			return err
+		}
+		if limitError != nil {
+			refusal = limitError
+			return nil
+		}
+
 		var (
 			expiresAt      time.Time
 			verifiedAt     *time.Time
 			failedAttempts int
 		)
-		err := transaction.QueryRow(ctx, `
+		err = transaction.QueryRow(ctx, `
 			SELECT challenge.expires_at, challenge.verified_at, challenge.failed_attempts
 			FROM auth.mfa_challenges AS challenge
 			JOIN auth.mfa_factors AS factor ON factor.id = challenge.factor_id
@@ -189,12 +204,18 @@ func (store *Store) VerifyChallenge(ctx context.Context, attempt account.Challen
 			return err
 		}
 		if !matched {
-			wrong = true
 			_, err := transaction.Exec(ctx, `UPDATE auth.mfa_challenges SET failed_attempts = failed_attempts + 1 WHERE id = $1::uuid`, attempt.ChallengeID)
 			if err != nil {
 				return fmt.Errorf("count wrong code: %w", err)
 			}
+			if err := recordFactorFailure(ctx, transaction, attempt.UserID, attempt.At); err != nil {
+				return err
+			}
+			refusal = account.ErrWrongTOTPCode
 			return nil
+		}
+		if err := clearFactorFailures(ctx, transaction, attempt.UserID); err != nil {
+			return err
 		}
 
 		_, err = transaction.Exec(ctx, `UPDATE auth.mfa_challenges SET verified_at = $2 WHERE id = $1::uuid`, attempt.ChallengeID, attempt.At)
@@ -219,8 +240,56 @@ func (store *Store) VerifyChallenge(ctx context.Context, attempt account.Challen
 	if err != nil {
 		return account.Factor{}, err
 	}
-	if wrong {
-		return account.Factor{}, account.ErrWrongTOTPCode
+	if refusal != nil {
+		return account.Factor{}, refusal
 	}
 	return verified, nil
+}
+
+// lockAndCheckFactorFailures locks the user's row, so that concurrent codes of one user are
+// checked one after the other, deletes their wrong codes older than the window and counts the
+// others. It returns a refusal when they reach the limit, and pgx.ErrNoRows for an unknown user.
+func lockAndCheckFactorFailures(ctx context.Context, transaction pgx.Tx, userID string, at time.Time, limit account.FactorFailureLimit) (*account.TooManyFactorAttemptsError, error) {
+	err := transaction.QueryRow(ctx, `SELECT true FROM auth.users WHERE id = $1::uuid FOR UPDATE`, userID).Scan(new(bool))
+	if err != nil {
+		return nil, err
+	}
+	windowStart := at.Add(-limit.Window)
+	_, err = transaction.Exec(ctx, `DELETE FROM auth.factor_failures WHERE user_id = $1::uuid AND failed_at <= $2`, userID, windowStart)
+	if err != nil {
+		return nil, fmt.Errorf("delete expired factor failures: %w", err)
+	}
+	var (
+		failures int
+		oldest   *time.Time
+	)
+	err = transaction.QueryRow(ctx, `
+		SELECT count(*), min(failed_at) FROM auth.factor_failures WHERE user_id = $1::uuid`,
+		userID,
+	).Scan(&failures, &oldest)
+	if err != nil {
+		return nil, fmt.Errorf("count factor failures: %w", err)
+	}
+	if failures >= limit.Maximum && oldest != nil {
+		// A refused code is not counted: the user would otherwise stay locked for as long as
+		// someone keeps trying.
+		return &account.TooManyFactorAttemptsError{RetryAfter: oldest.Sub(windowStart)}, nil
+	}
+	return nil, nil
+}
+
+func recordFactorFailure(ctx context.Context, transaction pgx.Tx, userID string, at time.Time) error {
+	_, err := transaction.Exec(ctx, `INSERT INTO auth.factor_failures (user_id, failed_at) VALUES ($1::uuid, $2)`, userID, at)
+	if err != nil {
+		return fmt.Errorf("record factor failure: %w", err)
+	}
+	return nil
+}
+
+func clearFactorFailures(ctx context.Context, transaction pgx.Tx, userID string) error {
+	_, err := transaction.Exec(ctx, `DELETE FROM auth.factor_failures WHERE user_id = $1::uuid`, userID)
+	if err != nil {
+		return fmt.Errorf("clear factor failures: %w", err)
+	}
+	return nil
 }
