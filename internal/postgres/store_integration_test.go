@@ -29,6 +29,13 @@ var now = time.Date(2026, time.December, 4, 10, 0, 0, 0, time.UTC)
 
 func newStore(t *testing.T) *postgres.Store {
 	t.Helper()
+	store, _ := newStoreAndPool(t)
+	return store
+}
+
+// newStoreAndPool also returns the pool, for a test that writes rows as a restore would.
+func newStoreAndPool(t *testing.T) (*postgres.Store, *pgxpool.Pool) {
+	t.Helper()
 	databaseURL := os.Getenv(databaseURLVariable)
 	if databaseURL == "" {
 		t.Skipf("%s is not set", databaseURLVariable)
@@ -41,7 +48,7 @@ func newStore(t *testing.T) *postgres.Store {
 	_, err = pool.Exec(t.Context(), "DROP SCHEMA IF EXISTS auth CASCADE")
 	require.NoError(t, err)
 	require.NoError(t, postgres.Migrate(t.Context(), pool))
-	return postgres.NewStore(pool)
+	return postgres.NewStore(pool), pool
 }
 
 func createUserWithSession(t *testing.T, store *postgres.Store) (account.User, string) {

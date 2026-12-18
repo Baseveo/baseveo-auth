@@ -1,9 +1,7 @@
 package account_test
 
 import (
-	"bytes"
 	"encoding/base32"
-	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -25,8 +23,7 @@ type mfaClient struct {
 
 func newMFAClient(t *testing.T, mode emailMode) mfaClient {
 	t.Helper()
-	key, err := encryption.ParseKey(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, encryption.KeyBytes)))
-	require.NoError(t, err)
+	key := testKeyring(t, encryption.LegacyKeyID, map[string]byte{encryption.LegacyKeyID: 3})
 	return mfaClient{newAPIClientFromFixture(t, newFixtureWith(t, mode, func(dependencies *account.Dependencies) {
 		dependencies.FactorKey = key
 		dependencies.AnonymousSignInEnabled = true

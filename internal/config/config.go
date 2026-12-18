@@ -4,6 +4,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	netmail "net/mail"
 	"net/url"
 	"os"
@@ -44,9 +46,9 @@ type Config struct {
 	Email *EmailConfig
 	// OAuth is nil when no provider is configured.
 	OAuth *OAuthConfig
-	// MFAKey encrypts TOTP secrets; nil when MFA_ENCRYPTION_KEY is not set, which turns second
-	// factors off.
-	MFAKey *encryption.Key
+	// MFAKeys encrypts TOTP secrets and digests recovery codes; nil when no MFA key is set,
+	// which turns second factors off.
+	MFAKeys *encryption.Keyring
 	// AnonymousSignInEnabled lets POST /anonymous create users without address or password.
 	AnonymousSignInEnabled bool
 	// SignUpEnabled lets people create their own account; when false, only invitations and the
@@ -105,8 +107,14 @@ var microsoftTenant = regexp.MustCompile(`^(common|organizations|consumers|[0-9a
 var oidcProviderName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every
-// problem at once, so a misconfigured deployment is fixed in one pass.
+// problem at once, so a misconfigured deployment is fixed in one pass. Files named by *_FILE
+// settings are read from disk.
 func Load(lookup func(string) (string, bool)) (Config, error) {
+	return LoadFrom(lookup, os.ReadFile)
+}
+
+// LoadFrom is Load reading the files named by *_FILE settings through readFile.
+func LoadFrom(lookup func(string) (string, bool), readFile func(string) ([]byte, error)) (Config, error) {
 	var problems []error
 
 	databaseURL := valueOr(lookup, "DATABASE_URL", "")
@@ -156,12 +164,8 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	additionalRedirectURLs, redirectProblems := redirectURLs(lookup, "ADDITIONAL_REDIRECT_URLS")
 	problems = append(problems, redirectProblems...)
 
-	var mfaKey *encryption.Key
-	if encoded := valueOr(lookup, "MFA_ENCRYPTION_KEY", ""); encoded != "" {
-		if mfaKey, err = encryption.ParseKey(encoded); err != nil {
-			problems = append(problems, fmt.Errorf("MFA_ENCRYPTION_KEY: %w (generate one with: auth generate-mfa-key)", err))
-		}
-	}
+	mfaKeys, mfaProblems := mfaKeyring(lookup, readFile)
+	problems = append(problems, mfaProblems...)
 	anonymousSignInEnabled, err := strconv.ParseBool(valueOr(lookup, "ANONYMOUS_SIGN_IN_ENABLED", "false"))
 	if err != nil {
 		problems = append(problems, errors.New("ANONYMOUS_SIGN_IN_ENABLED must be true or false"))
@@ -207,7 +211,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		AdditionalRedirectURLs:   additionalRedirectURLs,
 		Email:                    email,
 		OAuth:                    oauthSettings,
-		MFAKey:                   mfaKey,
+		MFAKeys:                  mfaKeys,
 		AnonymousSignInEnabled:   anonymousSignInEnabled,
 		SignUpEnabled:            signUpEnabled,
 		PasswordMinLength:        passwordMinLength,
@@ -496,4 +500,96 @@ func retention(lookup func(string) (string, bool), name string, fallback, minimu
 		return 0, fmt.Errorf("%s must be 0, to keep the accounts, or a duration of at least %s", name, minimum)
 	}
 	return duration, nil
+}
+
+// mfaKeyEntry is one ID:key of MFA_ENCRYPTION_KEYS. The key is never put in a message.
+var mfaKeyEntry = regexp.MustCompile(`^([^:\s]+):(\S+)$`)
+
+// mfaKeyring reads MFA_ENCRYPTION_KEY (the legacy key, from before key IDs), MFA_ENCRYPTION_KEYS
+// or the file MFA_ENCRYPTION_KEYS_FILE (ID:key entries separated by commas or new lines, for a
+// secrets manager) and MFA_ENCRYPTION_KEY_ID, the key that encrypts. It returns nil without any
+// key. Its messages name settings and key IDs, never key material.
+func mfaKeyring(lookup func(string) (string, bool), readFile func(string) ([]byte, error)) (*encryption.Keyring, []error) {
+	keys := map[string]*encryption.Key{}
+	var problems []error
+	if encoded := valueOr(lookup, "MFA_ENCRYPTION_KEY", ""); encoded != "" {
+		key, err := encryption.ParseKey(encoded)
+		if err != nil {
+			problems = append(problems, fmt.Errorf("MFA_ENCRYPTION_KEY: %w (generate one with: auth generate-mfa-key)", err))
+		} else {
+			keys[encryption.LegacyKeyID] = key
+		}
+	}
+	listed := valueOr(lookup, "MFA_ENCRYPTION_KEYS", "")
+	if path := valueOr(lookup, "MFA_ENCRYPTION_KEYS_FILE", ""); path != "" {
+		if listed != "" {
+			return nil, append(problems, errors.New("set MFA_ENCRYPTION_KEYS or MFA_ENCRYPTION_KEYS_FILE, not both"))
+		}
+		content, err := readFile(path)
+		if err != nil {
+			// The path, not the error: an error could quote what the file holds.
+			return nil, append(problems, fmt.Errorf("MFA_ENCRYPTION_KEYS_FILE: read %s: %w", path, errorKind(err)))
+		}
+		listed = string(content)
+	}
+	entries := strings.FieldsFunc(listed, func(character rune) bool { return character == ',' || character == '\n' || character == '\r' })
+	for index, entry := range entries {
+		match := mfaKeyEntry.FindStringSubmatch(strings.TrimSpace(entry))
+		if match == nil {
+			problems = append(problems, fmt.Errorf("MFA_ENCRYPTION_KEYS: entry %d is not ID:key", index+1))
+			continue
+		}
+		id := match[1]
+		if _, found := keys[id]; found {
+			if id == encryption.LegacyKeyID && valueOr(lookup, "MFA_ENCRYPTION_KEY", "") != "" {
+				problems = append(problems, errors.New("MFA_ENCRYPTION_KEYS: legacy is MFA_ENCRYPTION_KEY, give it only once"))
+			} else {
+				problems = append(problems, fmt.Errorf("MFA_ENCRYPTION_KEYS: %s is listed twice", id))
+			}
+			continue
+		}
+		key, err := encryption.ParseKey(match[2])
+		if err != nil {
+			problems = append(problems, fmt.Errorf("MFA_ENCRYPTION_KEYS: key %s: %w (generate one with: auth generate-mfa-key)", id, err))
+			continue
+		}
+		keys[id] = key
+	}
+	writerID := valueOr(lookup, "MFA_ENCRYPTION_KEY_ID", "")
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	if len(keys) == 0 {
+		if writerID != "" {
+			return nil, []error{errors.New("MFA_ENCRYPTION_KEY_ID is set but no MFA key is: set MFA_ENCRYPTION_KEY or MFA_ENCRYPTION_KEYS")}
+		}
+		return nil, nil
+	}
+	ids := slices.Sorted(maps.Keys(keys))
+	if writerID == "" {
+		if len(keys) > 1 {
+			return nil, []error{fmt.Errorf("MFA_ENCRYPTION_KEY_ID must name the key that encrypts: one of %s", strings.Join(ids, ", "))}
+		}
+		writerID = ids[0]
+	}
+	keyring, err := encryption.NewKeyring(keys, writerID)
+	if errors.Is(err, encryption.ErrUnknownKey) {
+		return nil, []error{fmt.Errorf("MFA_ENCRYPTION_KEY_ID: %w", err)}
+	}
+	if err != nil {
+		return nil, []error{fmt.Errorf("MFA_ENCRYPTION_KEYS: %w", err)}
+	}
+	return keyring, nil
+}
+
+// errorKind keeps the kind of a file error (missing, forbidden) without the text of the error.
+func errorKind(err error) error {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fs.ErrNotExist
+	case errors.Is(err, fs.ErrPermission):
+		return fs.ErrPermission
+	default:
+		return errors.New("cannot read the file")
+	}
 }

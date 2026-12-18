@@ -22,6 +22,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/health"
 	"github.com/baseveo/baseveo-auth/internal/mail"
+	"github.com/baseveo/baseveo-auth/internal/mfakeys"
 	"github.com/baseveo/baseveo-auth/internal/oauth"
 	"github.com/baseveo/baseveo-auth/internal/password"
 	"github.com/baseveo/baseveo-auth/internal/postgres"
@@ -71,6 +72,14 @@ func main() {
 		}
 		return
 	}
+	// "auth mfa-keys status|rotate" checks and rotates the MFA keys, see runMFAKeys.
+	if len(os.Args) >= 2 && os.Args[1] == "mfa-keys" {
+		if err := runMFAKeys(os.Args[2:]); err != nil {
+			slog.Error("mfa-keys", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("service stopped", "error", err)
 		os.Exit(1)
@@ -115,9 +124,14 @@ func run() error {
 		PasswordMinLength:         settings.PasswordMinLength,
 		SecureEmailChangeDisabled: !settings.SecureEmailChangeEnabled,
 	}
-	// Assigned only when set: a nil *encryption.Key inside the interface would not compare to nil.
-	if settings.MFAKey != nil {
-		dependencies.FactorKey = settings.MFAKey
+	// Assigned only when set: a nil *encryption.Keyring inside the interface would not compare to nil.
+	if settings.MFAKeys != nil {
+		// Without a key that factors still need, their users could not finish signing in.
+		if err := mfakeys.Check(signalContext, store, settings.MFAKeys); err != nil {
+			return err
+		}
+		dependencies.FactorKey = settings.MFAKeys
+		slog.Info("MFA keys loaded", "writing_key", settings.MFAKeys.WriterID(), "keys", settings.MFAKeys.IDs())
 	} else {
 		slog.Warn("MFA_ENCRYPTION_KEY is not set: second factors are off")
 	}

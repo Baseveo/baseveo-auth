@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/baseveo/baseveo-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/postgres"
 )
 
@@ -21,7 +22,7 @@ const (
 func createFactor(t *testing.T, store *postgres.Store, userID, factorID, friendlyName string) account.Factor {
 	t.Helper()
 	factor, err := store.CreateFactor(t.Context(), account.NewFactor{
-		ID: factorID, UserID: userID, FriendlyName: friendlyName, SealedSecret: []byte("sealed"), CreatedAt: now,
+		ID: factorID, UserID: userID, FriendlyName: friendlyName, SealedSecret: []byte("sealed"), KeyID: encryption.LegacyKeyID, CreatedAt: now,
 	}, 10)
 	require.NoError(t, err)
 	return factor
@@ -70,7 +71,7 @@ func TestFriendlyNamesAreUniqueAmongAUsersFactors(t *testing.T) {
 	_, err = store.VerifyChallenge(t.Context(), account.ChallengeAttempt{UserID: user.ID, FactorID: firstFactorID, ChallengeID: challenge.ID, SessionID: sessionID, At: now}, 5, factorLimit, matchStep(1))
 	require.NoError(t, err)
 
-	_, err = store.CreateFactor(t.Context(), account.NewFactor{ID: secondFactorID, UserID: user.ID, FriendlyName: "Phone", SealedSecret: []byte("sealed"), CreatedAt: now}, 10)
+	_, err = store.CreateFactor(t.Context(), account.NewFactor{ID: secondFactorID, UserID: user.ID, FriendlyName: "Phone", SealedSecret: []byte("sealed"), KeyID: encryption.LegacyKeyID, CreatedAt: now}, 10)
 
 	assert.ErrorIs(t, err, account.ErrFactorNameTaken)
 }
@@ -80,7 +81,7 @@ func TestAUserCannotEnrolMoreThanTheMaximum(t *testing.T) {
 	user, _ := createUserWithSession(t, store)
 	createFactor(t, store, user.ID, firstFactorID, "")
 
-	_, err := store.CreateFactor(t.Context(), account.NewFactor{ID: secondFactorID, UserID: user.ID, SealedSecret: []byte("sealed"), CreatedAt: now}, 0)
+	_, err := store.CreateFactor(t.Context(), account.NewFactor{ID: secondFactorID, UserID: user.ID, SealedSecret: []byte("sealed"), KeyID: encryption.LegacyKeyID, CreatedAt: now}, 0)
 
 	assert.ErrorIs(t, err, account.ErrTooManyFactors)
 }
@@ -264,4 +265,29 @@ func TestConvertingAnAnonymousUserSetsTheirAddress(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "alice@example.com", converted.Email)
 	assert.False(t, converted.IsAnonymous)
+}
+
+func TestAFactorKeepsTheIDOfTheKeyThatSealedIt(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+	_, err := store.CreateFactor(t.Context(), account.NewFactor{
+		ID: firstFactorID, UserID: user.ID, SealedSecret: []byte("sealed"), KeyID: "2027", CreatedAt: now,
+	}, 10)
+	require.NoError(t, err)
+
+	factor, err := store.FindFactor(t.Context(), user.ID, firstFactorID)
+
+	require.NoError(t, err)
+	assert.Equal(t, "2027", factor.KeyID)
+}
+
+func TestTheStoreRefusesAFactorWithoutAKeyID(t *testing.T) {
+	store := newStore(t)
+	user, _ := createUserWithSession(t, store)
+
+	_, err := store.CreateFactor(t.Context(), account.NewFactor{
+		ID: firstFactorID, UserID: user.ID, SealedSecret: []byte("sealed"), CreatedAt: now,
+	}, 10)
+
+	require.ErrorContains(t, err, "mfa_factors_key_id_check")
 }

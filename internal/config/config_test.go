@@ -6,6 +6,7 @@ import (
 	cryptorand "crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"io/fs"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/baseveo/baseveo-auth/internal/config"
 	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
+	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/oauth"
 	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
@@ -421,8 +423,105 @@ func TestLoadReadsTheMFAKeyAndAnonymousSignIn(t *testing.T) {
 	settings, err := config.Load(lookup)
 
 	require.NoError(t, err)
-	assert.NotNil(t, settings.MFAKey)
+	require.NotNil(t, settings.MFAKeys)
+	assert.Equal(t, encryption.LegacyKeyID, settings.MFAKeys.WriterID())
 	assert.True(t, settings.AnonymousSignInEnabled)
+}
+
+const (
+	firstMFAKey  = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+	secondMFAKey = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+)
+
+func TestLoadReadsTheMFAKeyring(t *testing.T) {
+	tests := []struct {
+		name     string
+		values   map[string]string
+		files    map[string]string
+		writerID string
+		readable []string
+	}{
+		{
+			name:     "a new key beside the legacy one, still writing with the legacy one",
+			values:   map[string]string{"MFA_ENCRYPTION_KEY": firstMFAKey, "MFA_ENCRYPTION_KEYS": "2027:" + secondMFAKey, "MFA_ENCRYPTION_KEY_ID": "legacy"},
+			writerID: "legacy", readable: []string{"legacy", "2027"},
+		},
+		{
+			name:     "writing with the new key",
+			values:   map[string]string{"MFA_ENCRYPTION_KEY": firstMFAKey, "MFA_ENCRYPTION_KEYS": "2027:" + secondMFAKey, "MFA_ENCRYPTION_KEY_ID": "2027"},
+			writerID: "2027", readable: []string{"legacy", "2027"},
+		},
+		{
+			name:     "a single named key writes without MFA_ENCRYPTION_KEY_ID",
+			values:   map[string]string{"MFA_ENCRYPTION_KEYS": "2027:" + secondMFAKey},
+			writerID: "2027", readable: []string{"2027"},
+		},
+		{
+			name:     "keys from a mounted file, one per line",
+			values:   map[string]string{"MFA_ENCRYPTION_KEYS_FILE": "/run/secrets/mfa-keys", "MFA_ENCRYPTION_KEY_ID": "2027"},
+			files:    map[string]string{"/run/secrets/mfa-keys": "legacy:" + firstMFAKey + "\n2027:" + secondMFAKey + "\n"},
+			writerID: "2027", readable: []string{"legacy", "2027"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			values := map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret}
+			maps.Copy(values, test.values)
+
+			settings, err := config.LoadFrom(environment(values), files(test.files))
+
+			require.NoError(t, err)
+			require.NotNil(t, settings.MFAKeys)
+			assert.Equal(t, test.writerID, settings.MFAKeys.WriterID())
+			for _, id := range test.readable {
+				assert.True(t, settings.MFAKeys.Has(id), id)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesAnUnsafeMFAKeyringWithoutPrintingKeys(t *testing.T) {
+	tests := []struct {
+		name            string
+		values          map[string]string
+		files           map[string]string
+		expectedProblem string
+	}{
+		{name: "two keys and no writing key", values: map[string]string{"MFA_ENCRYPTION_KEY": firstMFAKey, "MFA_ENCRYPTION_KEYS": "2027:" + secondMFAKey}, expectedProblem: "MFA_ENCRYPTION_KEY_ID must name the key that encrypts: one of 2027, legacy"},
+		{name: "writing key not configured", values: map[string]string{"MFA_ENCRYPTION_KEYS": "2027:" + secondMFAKey, "MFA_ENCRYPTION_KEY_ID": "2028"}, expectedProblem: "MFA_ENCRYPTION_KEY_ID: unknown encryption key"},
+		{name: "writing key without any key", values: map[string]string{"MFA_ENCRYPTION_KEY_ID": "2027"}, expectedProblem: "MFA_ENCRYPTION_KEY_ID is set but no MFA key is"},
+		{name: "legacy key given twice", values: map[string]string{"MFA_ENCRYPTION_KEY": firstMFAKey, "MFA_ENCRYPTION_KEYS": "legacy:" + secondMFAKey, "MFA_ENCRYPTION_KEY_ID": "legacy"}, expectedProblem: "MFA_ENCRYPTION_KEYS: legacy is MFA_ENCRYPTION_KEY, give it only once"},
+		{name: "ID listed twice", values: map[string]string{"MFA_ENCRYPTION_KEYS": "2027:" + firstMFAKey + ",2027:" + secondMFAKey}, expectedProblem: "MFA_ENCRYPTION_KEYS: 2027 is listed twice"},
+		{name: "same key under two IDs", values: map[string]string{"MFA_ENCRYPTION_KEYS": "2027:" + firstMFAKey + ",2028:" + firstMFAKey, "MFA_ENCRYPTION_KEY_ID": "2027"}, expectedProblem: "the same key is configured under two IDs: 2027 and 2028"},
+		{name: "entry without ID", values: map[string]string{"MFA_ENCRYPTION_KEYS": secondMFAKey}, expectedProblem: "MFA_ENCRYPTION_KEYS: entry 1 is not ID:key"},
+		{name: "short key", values: map[string]string{"MFA_ENCRYPTION_KEYS": "2027:c2hvcnQ="}, expectedProblem: "MFA_ENCRYPTION_KEYS: key 2027: encryption key must be 32 bytes"},
+		{name: "invalid ID", values: map[string]string{"MFA_ENCRYPTION_KEYS": "Key 1:" + secondMFAKey}, expectedProblem: "MFA_ENCRYPTION_KEYS: entry 1 is not ID:key"},
+		{name: "value and file both set", values: map[string]string{"MFA_ENCRYPTION_KEYS": "2027:" + secondMFAKey, "MFA_ENCRYPTION_KEYS_FILE": "/run/secrets/mfa-keys"}, files: map[string]string{"/run/secrets/mfa-keys": "2027:" + secondMFAKey}, expectedProblem: "set MFA_ENCRYPTION_KEYS or MFA_ENCRYPTION_KEYS_FILE, not both"},
+		{name: "unreadable file", values: map[string]string{"MFA_ENCRYPTION_KEYS_FILE": "/run/secrets/missing"}, expectedProblem: "MFA_ENCRYPTION_KEYS_FILE: read /run/secrets/missing"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			values := map[string]string{"DATABASE_URL": "postgres://localhost/baseveo", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret}
+			maps.Copy(values, test.values)
+
+			_, err := config.LoadFrom(environment(values), files(test.files))
+
+			require.ErrorContains(t, err, test.expectedProblem)
+			assert.NotContains(t, err.Error(), firstMFAKey[:12])
+			assert.NotContains(t, err.Error(), secondMFAKey[:12])
+		})
+	}
+}
+
+// files serves contents as a read-only filesystem, without touching the disk.
+func files(contents map[string]string) func(string) ([]byte, error) {
+	return func(path string) ([]byte, error) {
+		content, found := contents[path]
+		if !found {
+			return nil, fs.ErrNotExist
+		}
+		return []byte(content), nil
+	}
 }
 
 func TestLoadReadsTheSignUpSwitch(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
+	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/totp"
 )
 
@@ -93,6 +94,8 @@ type StoredFactor struct {
 	UserID string
 	// SealedSecret is the TOTP secret encrypted with the MFA key, the factor ID as associated data.
 	SealedSecret []byte
+	// KeyID names the MFA key that sealed the secret.
+	KeyID string
 	// LastUsedStep is the TOTP step of the last code accepted, 0 before the first.
 	LastUsedStep int64
 }
@@ -103,7 +106,9 @@ type NewFactor struct {
 	UserID       string
 	FriendlyName string
 	SealedSecret []byte
-	CreatedAt    time.Time
+	// KeyID names the MFA key that sealed the secret.
+	KeyID     string
+	CreatedAt time.Time
 }
 
 // NewChallenge is a challenge to store.
@@ -159,11 +164,16 @@ type FactorStore interface {
 	VerifyChallenge(ctx context.Context, attempt ChallengeAttempt, maximumAttempts int, limit FailureLimit, check CodeCheck) (Factor, error)
 }
 
-// FactorKey encrypts TOTP secrets and digests recovery codes; encryption.Key implements it.
+// FactorKey encrypts TOTP secrets and digests recovery codes; encryption.Keyring implements it.
+// Several keys may open and recognize what older keys wrote, while one key writes.
 type FactorKey interface {
-	Seal(random io.Reader, plaintext, associatedData []byte) ([]byte, error)
+	// Seal encrypts under the writing key and returns that key's ID.
+	Seal(random io.Reader, plaintext, associatedData []byte) ([]byte, string, error)
 	Open(sealed, associatedData []byte) ([]byte, error)
-	Digest(message []byte) []byte
+	// Digest digests under the writing key, for a code being stored.
+	Digest(message []byte) encryption.KeyedDigest
+	// Digests digests under every key, for a code being checked.
+	Digests(message []byte) []encryption.KeyedDigest
 }
 
 // Caller is the signed-in user of a request, as their access token describes them.
@@ -244,12 +254,12 @@ func (service *Service) Enrol(ctx context.Context, caller Caller, request EnrolR
 	if err != nil {
 		return Enrolment{}, err
 	}
-	sealed, err := service.dependencies.FactorKey.Seal(service.dependencies.Random, secret, []byte(factorID))
+	sealed, keyID, err := service.dependencies.FactorKey.Seal(service.dependencies.Random, secret, []byte(factorID))
 	if err != nil {
 		return Enrolment{}, fmt.Errorf("seal TOTP secret: %w", err)
 	}
 	factor, err := service.dependencies.Store.CreateFactor(ctx, NewFactor{
-		ID: factorID, UserID: user.ID, FriendlyName: friendlyName, SealedSecret: sealed, CreatedAt: service.dependencies.Now(),
+		ID: factorID, UserID: user.ID, FriendlyName: friendlyName, SealedSecret: sealed, KeyID: keyID, CreatedAt: service.dependencies.Now(),
 	}, maximumFactors)
 	if errors.Is(err, ErrFactorNameTaken) || errors.Is(err, ErrTooManyFactors) {
 		return Enrolment{}, err

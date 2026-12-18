@@ -9,12 +9,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/baseveo/baseveo-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/encryption"
 )
 
-// ReplaceRecoveryCodes stores new recovery codes in place of the user's previous ones. The
+// ReplaceRecoveryCodes stores new recovery codes, digested under the key keyID, in place of the
+// user's previous ones. The
 // user's row is locked meanwhile, as DeleteFactor locks it, so that the verified factor checked
 // here cannot be removed before the codes are stored.
-func (store *Store) ReplaceRecoveryCodes(ctx context.Context, userID string, digests [][]byte, createdAt time.Time) error {
+func (store *Store) ReplaceRecoveryCodes(ctx context.Context, userID, keyID string, digests [][]byte, createdAt time.Time) error {
 	return pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
 		var verified bool
 		err := transaction.QueryRow(ctx, `
@@ -32,9 +34,9 @@ func (store *Store) ReplaceRecoveryCodes(ctx context.Context, userID string, dig
 			return fmt.Errorf("delete recovery codes: %w", err)
 		}
 		_, err = transaction.Exec(ctx, `
-			INSERT INTO auth.mfa_recovery_codes (user_id, digest, created_at)
-			SELECT $1::uuid, digest, $3 FROM unnest($2::bytea[]) AS digest`,
-			userID, digests, createdAt)
+			INSERT INTO auth.mfa_recovery_codes (user_id, key_id, digest, created_at)
+			SELECT $1::uuid, $2, digest, $4 FROM unnest($3::bytea[]) AS digest`,
+			userID, keyID, digests, createdAt)
 		if err != nil {
 			return fmt.Errorf("insert recovery codes: %w", err)
 		}
@@ -62,8 +64,15 @@ func (store *Store) DescribeRecoveryCodes(ctx context.Context, userID string) (a
 }
 
 // UseRecoveryCode locks the user, so that their codes are checked one after the other, then marks
-// an unused code used in one statement: of two concurrent uses, the second finds it used.
-func (store *Store) UseRecoveryCode(ctx context.Context, userID string, digest []byte, at time.Time, limit account.FailureLimit) error {
+// an unused code used in one statement: of two concurrent uses, the second finds it used. A code
+// matches a candidate digested under the key that stored it.
+func (store *Store) UseRecoveryCode(ctx context.Context, userID string, candidates []encryption.KeyedDigest, at time.Time, limit account.FailureLimit) error {
+	keyIDs := make([]string, 0, len(candidates))
+	digests := make([][]byte, 0, len(candidates))
+	for _, candidate := range candidates {
+		keyIDs = append(keyIDs, candidate.KeyID)
+		digests = append(digests, candidate.Digest)
+	}
 	// refusal is returned once the transaction is committed, so that the wrong code is counted.
 	var refusal error
 	err := pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
@@ -80,9 +89,10 @@ func (store *Store) UseRecoveryCode(ctx context.Context, userID string, digest [
 			return nil
 		}
 		tag, err := transaction.Exec(ctx, `
-			UPDATE auth.mfa_recovery_codes SET used_at = $3
-			WHERE user_id = $1::uuid AND digest = $2 AND used_at IS NULL`,
-			userID, digest, at)
+			UPDATE auth.mfa_recovery_codes SET used_at = $4
+			WHERE user_id = $1::uuid AND used_at IS NULL
+			  AND (key_id, digest) IN (SELECT * FROM unnest($2::text[], $3::bytea[]))`,
+			userID, keyIDs, digests, at)
 		if err != nil {
 			return fmt.Errorf("use recovery code: %w", err)
 		}
