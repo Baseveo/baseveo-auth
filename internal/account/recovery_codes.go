@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/baseveo/baseveo-auth/internal/encryption"
 )
 
 // Recovery codes let a user who lost the device of their second factor reach aal2 once per code.
@@ -39,17 +41,18 @@ type RecoveryCodes struct {
 
 // RecoveryCodeStore persists the digests of recovery codes.
 type RecoveryCodeStore interface {
-	// ReplaceRecoveryCodes removes the user's codes and stores digests instead, or returns
-	// ErrNoVerifiedFactor if the user has no verified factor.
-	ReplaceRecoveryCodes(ctx context.Context, userID string, digests [][]byte, createdAt time.Time) error
+	// ReplaceRecoveryCodes removes the user's codes and stores digests, made under the key
+	// keyID, instead, or returns ErrNoVerifiedFactor if the user has no verified factor.
+	ReplaceRecoveryCodes(ctx context.Context, userID, keyID string, digests [][]byte, createdAt time.Time) error
 	// DescribeRecoveryCodes counts the user's unused codes.
 	DescribeRecoveryCodes(ctx context.Context, userID string) (RecoveryCodes, error)
-	// UseRecoveryCode marks the user's unused code with this digest used and clears the user's
+	// UseRecoveryCode marks the user's unused code matching one of candidates (its digest under
+	// the key that stored it) used and clears the user's
 	// wrong codes, or counts a wrong code for the user and returns ErrWrongRecoveryCode. Two
 	// concurrent uses of one code cannot both succeed. When the user already has limit.Maximum
 	// wrong codes within limit.Window, it gives a *AttemptLimitError instead and counts
 	// nothing.
-	UseRecoveryCode(ctx context.Context, userID string, digest []byte, at time.Time, limit FailureLimit) error
+	UseRecoveryCode(ctx context.Context, userID string, candidates []encryption.KeyedDigest, at time.Time, limit FailureLimit) error
 }
 
 // GenerateRecoveryCodes draws new recovery codes for the caller, replacing the previous ones, and
@@ -69,6 +72,7 @@ func (service *Service) GenerateRecoveryCodes(ctx context.Context, caller Caller
 		return nil, err
 	}
 
+	keyID := ""
 	codes := make([]string, 0, recoveryCodeCount)
 	digests := make([][]byte, 0, recoveryCodeCount)
 	drawn := make(map[string]bool, recoveryCodeCount)
@@ -86,9 +90,11 @@ func (service *Service) GenerateRecoveryCodes(ctx context.Context, caller Caller
 		}
 		drawn[code] = true
 		codes = append(codes, code[:recoveryCodeLength/2]+"-"+code[recoveryCodeLength/2:])
-		digests = append(digests, service.recoveryCodeDigest(user.ID, code))
+		digest := service.dependencies.FactorKey.Digest(recoveryCodeMessage(user.ID, code))
+		keyID = digest.KeyID
+		digests = append(digests, digest.Digest)
 	}
-	err = service.dependencies.Store.ReplaceRecoveryCodes(ctx, user.ID, digests, service.dependencies.Now())
+	err = service.dependencies.Store.ReplaceRecoveryCodes(ctx, user.ID, keyID, digests, service.dependencies.Now())
 	if errors.Is(err, ErrNoVerifiedFactor) {
 		return nil, err
 	}
@@ -124,7 +130,8 @@ func (service *Service) VerifyRecoveryCode(ctx context.Context, caller Caller, c
 		return SignedIn{}, ErrWrongRecoveryCode
 	}
 	now := service.dependencies.Now()
-	err := service.dependencies.Store.UseRecoveryCode(ctx, caller.UserID, service.recoveryCodeDigest(caller.UserID, normalized), now, factorFailureLimit)
+	candidates := service.dependencies.FactorKey.Digests(recoveryCodeMessage(caller.UserID, normalized))
+	err := service.dependencies.Store.UseRecoveryCode(ctx, caller.UserID, candidates, now, factorFailureLimit)
 	if errors.Is(err, ErrMFAVerificationFailed) || errors.Is(err, ErrTooManyFactorAttempts) {
 		return SignedIn{}, err
 	}
@@ -146,10 +153,10 @@ func (service *Service) VerifyRecoveryCode(ctx context.Context, caller Caller, c
 	return service.issueTokens(ctx, user, session, now)
 }
 
-// recoveryCodeDigest binds a normalized code to its user, so that a digest copied to another user
-// does not match.
-func (service *Service) recoveryCodeDigest(userID, normalized string) []byte {
-	return service.dependencies.FactorKey.Digest([]byte(userID + "\x00" + normalized))
+// recoveryCodeMessage binds a normalized code to its user, so that a digest copied to another
+// user does not match.
+func recoveryCodeMessage(userID, normalized string) []byte {
+	return []byte(userID + "\x00" + normalized)
 }
 
 // drawRecoveryCode draws recoveryCodeLength symbols: 256 is a multiple of 32, so each byte gives

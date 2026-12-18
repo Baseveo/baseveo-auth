@@ -61,7 +61,7 @@ func (store *memoryStore) CreateFactor(_ context.Context, newFactor account.NewF
 			ID: newFactor.ID, FriendlyName: newFactor.FriendlyName, Type: account.FactorTypeTOTP,
 			Status: account.FactorUnverified, CreatedAt: newFactor.CreatedAt, UpdatedAt: newFactor.CreatedAt,
 		},
-		UserID: newFactor.UserID, SealedSecret: newFactor.SealedSecret,
+		UserID: newFactor.UserID, SealedSecret: newFactor.SealedSecret, KeyID: newFactor.KeyID,
 	}
 	store.factors[newFactor.ID] = stored
 	store.syncFactors(newFactor.UserID)

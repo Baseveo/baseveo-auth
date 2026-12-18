@@ -11,10 +11,32 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/baseveo/baseveo-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/postgres"
 )
 
 var recoveryDigests = [][]byte{[]byte("digest-1"), []byte("digest-2"), []byte("digest-3")}
+
+// legacyDigest is a code as the legacy key alone digests it.
+func legacyDigest(digest string) []encryption.KeyedDigest {
+	return []encryption.KeyedDigest{{KeyID: encryption.LegacyKeyID, Digest: []byte(digest)}}
+}
+
+func TestARecoveryCodeMatchesOnlyUnderTheKeyThatStoredIt(t *testing.T) {
+	store := newStore(t)
+	user, sessionID := createUserWithSession(t, store)
+	createVerifiedFactor(t, store, user.ID, sessionID, firstFactorID, "Phone")
+	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, "2027", recoveryDigests, now))
+
+	underAnotherKey := store.UseRecoveryCode(t.Context(), user.ID, legacyDigest("digest-1"), now, factorLimit)
+	underItsKey := store.UseRecoveryCode(t.Context(), user.ID, []encryption.KeyedDigest{
+		{KeyID: encryption.LegacyKeyID, Digest: []byte("digest-9")},
+		{KeyID: "2027", Digest: []byte("digest-1")},
+	}, now, factorLimit)
+
+	require.ErrorIs(t, underAnotherKey, account.ErrWrongRecoveryCode)
+	require.NoError(t, underItsKey)
+}
 
 // createVerifiedFactor enrols a factor and verifies it with a first code.
 func createVerifiedFactor(t *testing.T, store *postgres.Store, userID, sessionID, factorID, friendlyName string) {
@@ -31,7 +53,7 @@ func TestRecoveryCodesNeedAVerifiedFactorInTheStore(t *testing.T) {
 	user, _ := createUserWithSession(t, store)
 	createFactor(t, store, user.ID, firstFactorID, "Phone")
 
-	err := store.ReplaceRecoveryCodes(t.Context(), user.ID, recoveryDigests, now)
+	err := store.ReplaceRecoveryCodes(t.Context(), user.ID, encryption.LegacyKeyID, recoveryDigests, now)
 
 	assert.ErrorIs(t, err, account.ErrNoVerifiedFactor)
 }
@@ -40,10 +62,10 @@ func TestStoredRecoveryCodesAreCountedAndUsedOnce(t *testing.T) {
 	store := newStore(t)
 	user, sessionID := createUserWithSession(t, store)
 	createVerifiedFactor(t, store, user.ID, sessionID, firstFactorID, "Phone")
-	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, recoveryDigests, now))
+	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, encryption.LegacyKeyID, recoveryDigests, now))
 
-	require.NoError(t, store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-2"), now, factorLimit))
-	again := store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-2"), now, factorLimit)
+	require.NoError(t, store.UseRecoveryCode(t.Context(), user.ID, legacyDigest("digest-2"), now, factorLimit))
+	again := store.UseRecoveryCode(t.Context(), user.ID, legacyDigest("digest-2"), now, factorLimit)
 	codes, err := store.DescribeRecoveryCodes(t.Context(), user.ID)
 
 	require.ErrorIs(t, again, account.ErrWrongRecoveryCode)
@@ -56,11 +78,11 @@ func TestReplacingRecoveryCodesRemovesThePreviousOnes(t *testing.T) {
 	store := newStore(t)
 	user, sessionID := createUserWithSession(t, store)
 	createVerifiedFactor(t, store, user.ID, sessionID, firstFactorID, "Phone")
-	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, recoveryDigests, now))
+	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, encryption.LegacyKeyID, recoveryDigests, now))
 
-	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, [][]byte{[]byte("digest-4")}, now.Add(time.Hour)))
+	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, encryption.LegacyKeyID, [][]byte{[]byte("digest-4")}, now.Add(time.Hour)))
 
-	require.ErrorIs(t, store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-1"), now, factorLimit), account.ErrWrongRecoveryCode)
+	require.ErrorIs(t, store.UseRecoveryCode(t.Context(), user.ID, legacyDigest("digest-1"), now, factorLimit), account.ErrWrongRecoveryCode)
 	codes, err := store.DescribeRecoveryCodes(t.Context(), user.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 1, codes.Remaining)
@@ -81,7 +103,7 @@ func TestARecoveryCodeUsedConcurrentlyWorksOnce(t *testing.T) {
 	store := newStore(t)
 	user, sessionID := createUserWithSession(t, store)
 	createVerifiedFactor(t, store, user.ID, sessionID, firstFactorID, "Phone")
-	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, recoveryDigests, now))
+	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, encryption.LegacyKeyID, recoveryDigests, now))
 
 	var (
 		group     sync.WaitGroup
@@ -90,7 +112,7 @@ func TestARecoveryCodeUsedConcurrentlyWorksOnce(t *testing.T) {
 	)
 	for range 5 {
 		group.Go(func() {
-			if store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-1"), now, factorLimit) == nil {
+			if store.UseRecoveryCode(t.Context(), user.ID, legacyDigest("digest-1"), now, factorLimit) == nil {
 				mutex.Lock()
 				successes++
 				mutex.Unlock()
@@ -107,7 +129,7 @@ func TestDeletingTheLastVerifiedFactorDeletesTheRecoveryCodes(t *testing.T) {
 	user, sessionID := createUserWithSession(t, store)
 	createVerifiedFactor(t, store, user.ID, sessionID, firstFactorID, "Phone")
 	createFactor(t, store, user.ID, secondFactorID, "Tablet")
-	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, recoveryDigests, now))
+	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, encryption.LegacyKeyID, recoveryDigests, now))
 
 	require.NoError(t, store.DeleteFactor(t.Context(), user.ID, firstFactorID))
 
@@ -121,7 +143,7 @@ func TestDeletingAnotherFactorKeepsTheRecoveryCodes(t *testing.T) {
 	user, sessionID := createUserWithSession(t, store)
 	createVerifiedFactor(t, store, user.ID, sessionID, firstFactorID, "Phone")
 	createVerifiedFactor(t, store, user.ID, sessionID, secondFactorID, "Tablet")
-	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, recoveryDigests, now))
+	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, encryption.LegacyKeyID, recoveryDigests, now))
 
 	require.NoError(t, store.DeleteFactor(t.Context(), user.ID, secondFactorID))
 
@@ -142,7 +164,7 @@ func TestDeletingEveryFactorDeletesTheRecoveryCodes(t *testing.T) {
 	store := newStore(t)
 	user, sessionID := createUserWithSession(t, store)
 	createVerifiedFactor(t, store, user.ID, sessionID, firstFactorID, "Phone")
-	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, recoveryDigests, now))
+	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, encryption.LegacyKeyID, recoveryDigests, now))
 
 	require.NoError(t, store.DeleteFactors(t.Context(), user.ID))
 

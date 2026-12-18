@@ -12,12 +12,12 @@ import (
 )
 
 // factorColumns are the columns scanStoredFactor reads, in its order.
-const factorColumns = `id::text, user_id::text, friendly_name, factor_type, status, sealed_secret, last_used_step, created_at, updated_at`
+const factorColumns = `id::text, user_id::text, friendly_name, factor_type, status, sealed_secret, key_id, last_used_step, created_at, updated_at`
 
 func scanStoredFactor(row pgx.Row) (account.StoredFactor, error) {
 	var factor account.StoredFactor
 	err := row.Scan(&factor.ID, &factor.UserID, &factor.FriendlyName, &factor.Type, &factor.Status,
-		&factor.SealedSecret, &factor.LastUsedStep, &factor.CreatedAt, &factor.UpdatedAt)
+		&factor.SealedSecret, &factor.KeyID, &factor.LastUsedStep, &factor.CreatedAt, &factor.UpdatedAt)
 	return factor, err
 }
 
@@ -43,10 +43,10 @@ func (store *Store) CreateFactor(ctx context.Context, newFactor account.NewFacto
 			return account.ErrTooManyFactors
 		}
 		stored, err := scanStoredFactor(transaction.QueryRow(ctx, `
-			INSERT INTO auth.mfa_factors (id, user_id, friendly_name, factor_type, status, sealed_secret, created_at, updated_at)
-			VALUES ($1::uuid, $2::uuid, $3, 'totp', 'unverified', $4, $5, $5)
+			INSERT INTO auth.mfa_factors (id, user_id, friendly_name, factor_type, status, sealed_secret, key_id, created_at, updated_at)
+			VALUES ($1::uuid, $2::uuid, $3, 'totp', 'unverified', $4, $5, $6, $6)
 			RETURNING `+factorColumns,
-			newFactor.ID, newFactor.UserID, newFactor.FriendlyName, newFactor.SealedSecret, newFactor.CreatedAt,
+			newFactor.ID, newFactor.UserID, newFactor.FriendlyName, newFactor.SealedSecret, newFactor.KeyID, newFactor.CreatedAt,
 		))
 		if isUniqueViolation(err) {
 			return account.ErrFactorNameTaken

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/baseveo/baseveo-auth/internal/account"
+	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/postgres"
 )
 
@@ -61,13 +62,13 @@ func TestWrongRecoveryCodesCountTowardsTheFactorLimit(t *testing.T) {
 	store := newStore(t)
 	user, sessionID := createUserWithSession(t, store)
 	createVerifiedFactor(t, store, user.ID, sessionID, firstFactorID, "Phone")
-	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, recoveryDigests, now))
+	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, encryption.LegacyKeyID, recoveryDigests, now))
 	failFactorCodes(t, store, user.ID, sessionID, now, 5)
 	for range 5 {
-		require.ErrorIs(t, store.UseRecoveryCode(t.Context(), user.ID, []byte("unknown"), now, factorLimit), account.ErrWrongRecoveryCode)
+		require.ErrorIs(t, store.UseRecoveryCode(t.Context(), user.ID, legacyDigest("unknown"), now, factorLimit), account.ErrWrongRecoveryCode)
 	}
 
-	err := store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-1"), now, factorLimit)
+	err := store.UseRecoveryCode(t.Context(), user.ID, legacyDigest("digest-1"), now, factorLimit)
 
 	assert.ErrorIs(t, err, account.ErrTooManyFactorAttempts)
 }
@@ -87,9 +88,9 @@ func TestARightFactorCodeClearsTheWrongOnes(t *testing.T) {
 	store := newStore(t)
 	user, sessionID := createUserWithSession(t, store)
 	createVerifiedFactor(t, store, user.ID, sessionID, firstFactorID, "Phone")
-	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, recoveryDigests, now))
+	require.NoError(t, store.ReplaceRecoveryCodes(t.Context(), user.ID, encryption.LegacyKeyID, recoveryDigests, now))
 	failFactorCodes(t, store, user.ID, sessionID, now, 9)
-	require.NoError(t, store.UseRecoveryCode(t.Context(), user.ID, []byte("digest-1"), now.Add(time.Minute), factorLimit))
+	require.NoError(t, store.UseRecoveryCode(t.Context(), user.ID, legacyDigest("digest-1"), now.Add(time.Minute), factorLimit))
 	failFactorCodes(t, store, user.ID, sessionID, now.Add(2*time.Minute), 9)
 
 	err := verifyWithNewChallenge(t, store, user.ID, sessionID, now.Add(3*time.Minute))
@@ -110,7 +111,7 @@ func TestConcurrentWrongRecoveryCodesNeverPassTheFactorLimit(t *testing.T) {
 	)
 	for range 20 {
 		group.Go(func() {
-			err := store.UseRecoveryCode(t.Context(), user.ID, []byte("unknown"), now, factorLimit)
+			err := store.UseRecoveryCode(t.Context(), user.ID, legacyDigest("unknown"), now, factorLimit)
 			if !errors.Is(err, account.ErrTooManyFactorAttempts) {
 				mutex.Lock()
 				checked++

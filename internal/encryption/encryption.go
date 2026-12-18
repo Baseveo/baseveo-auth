@@ -3,6 +3,7 @@
 package encryption
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -87,6 +88,32 @@ func (key *Key) Open(sealed, associatedData []byte) ([]byte, error) {
 		return nil, ErrCannotOpen
 	}
 	plaintext, err := key.aead.Open(nil, sealed[1:1+nonceSize], sealed[1+nonceSize:], associatedData)
+	if err != nil {
+		return nil, ErrCannotOpen
+	}
+	return plaintext, nil
+}
+
+// sealWithHeader seals like Seal after header, which is authenticated with associatedData: a
+// header changed afterwards, such as the ID of another key, makes Open fail.
+func (key *Key) sealWithHeader(random io.Reader, header, plaintext, associatedData []byte) ([]byte, error) {
+	nonce := make([]byte, key.aead.NonceSize())
+	if _, err := io.ReadFull(random, nonce); err != nil {
+		return nil, fmt.Errorf("draw nonce: %w", err)
+	}
+	sealed := append(bytes.Clone(header), nonce...)
+	return key.aead.Seal(sealed, nonce, plaintext, append(bytes.Clone(header), associatedData...)), nil
+}
+
+// openWithHeader opens what sealWithHeader returned, whose header is the first headerSize bytes.
+func (key *Key) openWithHeader(sealed []byte, headerSize int, associatedData []byte) ([]byte, error) {
+	nonceSize := key.aead.NonceSize()
+	if len(sealed) < headerSize+nonceSize {
+		return nil, ErrCannotOpen
+	}
+	header := sealed[:headerSize]
+	nonce := sealed[headerSize : headerSize+nonceSize]
+	plaintext, err := key.aead.Open(nil, nonce, sealed[headerSize+nonceSize:], append(bytes.Clone(header), associatedData...))
 	if err != nil {
 		return nil, ErrCannotOpen
 	}

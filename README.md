@@ -99,7 +99,7 @@ Without a proof, `PUT /user` answers 401 `reauthentication_needed`, with `expect
 
 ## Second factor
 
-RFC 6238 TOTP codes (SHA-1, 6 digits, 30 seconds), those of authenticator apps. `MFA_ENCRYPTION_KEY` is required; without it, the `/factors` and `/recovery-codes` routes answer 503 `mfa_disabled`.
+RFC 6238 TOTP codes (SHA-1, 6 digits, 30 seconds), those of authenticator apps. An MFA key (`MFA_ENCRYPTION_KEY` or `MFA_ENCRYPTION_KEYS`) is required; without one, the `/factors` and `/recovery-codes` routes answer 503 `mfa_disabled`.
 
 1. `POST /factors` creates an `unverified` factor and returns its secret, only once: as text (`secret`), as an `otpauth://` URI (`uri`) and as an SVG QR code to display in an `<img>` tag (`qr_code`). `issuer`, the name shown in the app, defaults to the host of `SITE_URL`.
 2. `POST /factors/{id}/challenge` opens a 5-minute challenge, tied to the request's session.
@@ -109,7 +109,7 @@ The codes of the previous and next steps are also accepted, but a code already a
 
 As soon as a factor is verified, enrolling another one or deleting one requires an `aal2` session (403 `insufficient_aal`). An administrator deletes the factor of a user who lost their device through `DELETE /admin/users/{id}/factors/{factor_id}`. An anonymous user cannot enroll a factor (403 `anonymous_user`).
 
-The secret is encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`, bound to the factor's ID: a copy of the database alone does not give away the second factors. Losing the key makes the factors unusable: they then have to be deleted through the administration route.
+The secret is encrypted with AES-256-GCM under the MFA key, with a random nonce, bound to the factor's ID and to the key's ID: a copy of the database alone does not give away the second factors. Losing the key makes the factors unusable: start the service without any MFA key, then delete them through the administration route. To replace the key, see "Rotating the MFA key".
 
 ### Recovery codes
 
@@ -119,7 +119,20 @@ Recovery codes stand in for the second factor of a user who lost their device, w
 2. After a sign-in with their password, a user without their device sends one of them to `POST /recovery-codes/verify`, in place of a challenge and a TOTP code. A correct code raises the session to `aal2` (`amr` method `recovery_code`) and returns a new session, with which the user deletes the lost factor and enrolls a new one. A code works once; a wrong or used code gives 400 `mfa_verification_failed` with reason `invalid_code`.
 3. `GET /recovery-codes` returns how many codes remain unused and when they were created (`null` without codes), so that the application can suggest new ones when few remain.
 
-A code has 10 characters of Crockford's base32 (50 bits): hyphens, spaces and capitals are ignored, and `i`, `l` and `o` are read as `1`, `1` and `0`. Only an HMAC-SHA256 of each code, under a key derived from `MFA_ENCRYPTION_KEY` and bound to the user, is stored: a copy of the database alone does not give away the codes. Deleting a user's last verified factor, by the user or an administrator, deletes their codes.
+A code has 10 characters of Crockford's base32 (50 bits): hyphens, spaces and capitals are ignored, and `i`, `l` and `o` are read as `1`, `1` and `0`. Only an HMAC-SHA256 of each code, under a key derived from the MFA key and bound to the user, is stored, with the ID of that key: a copy of the database alone does not give away the codes. Deleting a user's last verified factor, by the user or an administrator, deletes their codes.
+
+### Rotating the MFA key
+
+Several MFA keys can be configured: all of them open secrets and recognize recovery codes, and the one named by `MFA_ENCRYPTION_KEY_ID` encrypts new ones. `MFA_ENCRYPTION_KEY`, the single key of earlier versions, is the key `legacy`. To replace it:
+
+1. Deploy this version everywhere with the current key alone. Nothing changes in the database apart from the new `key_id` columns.
+2. Generate a key (`auth generate-mfa-key`) and add it to every instance, still writing with the current key: `MFA_ENCRYPTION_KEYS=2027:<new key>` and `MFA_ENCRYPTION_KEY_ID=legacy`. Restart them all before going on, so that every instance reads the new key before any of them writes with it.
+3. Write with the new key on every instance: `MFA_ENCRYPTION_KEY_ID=2027`.
+4. Run `auth mfa-keys rotate` once, with the same settings. It reseals every TOTP secret under the writing key in batches (`-batch-size`, 500 by default), each change applying only to the secret it read, so sign-ins go on meanwhile. Stopped, it resumes from what is left when run again. Its log gives counts and the IDs of the factors it could not open, never a secret.
+5. Run `auth mfa-keys status`: for each key, how many factors and unused recovery codes still need it. Recovery codes cannot be resealed, since only their digests are stored: the previous key stays needed until those codes are used or generated again. Ask the users concerned to generate new codes, or delete the codes after warning them.
+6. Remove the previous key once `status` shows nothing left for it. Keep it, with the backups, as long as a backup taken before the rotation may be restored: a restored factor or code needs the key that wrote it.
+
+The service refuses to start when a factor or an unused recovery code needs a key that is not configured, and names the key with its counts. Up to step 2, an earlier version can be put back as it is. From step 3, first write with `legacy` again and run `auth mfa-keys rotate`, then put back the earlier version: recovery codes generated under the new key will not work with it, and their users have to generate them again.
 
 ## Anonymous sign-in
 
@@ -301,7 +314,10 @@ On first sign-in, an existing account with the same address receives the provide
 | `OAUTH_<NAME>_SCOPES` | `email` | Scopes requested besides `openid`, separated by commas or spaces |
 | `EMAIL_CONFIRMATION_REQUIRED` | `true` with `SMTP_HOST`, `false` without | `true` refuses sign-in until the address is confirmed, and keeps sign-up from revealing accounts; requires `SMTP_HOST`. `false` opens a session at sign-up but answers 409 `email_taken` to a registered address |
 | `EMAIL_TEMPLATES_DIR` | empty: built-in templates | Directory of email templates, see "Email templates"; requires `SMTP_HOST` |
-| `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets and keys the digests of recovery codes; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
+| `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets and keys the digests of recovery codes, the key `legacy`; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
+| `MFA_ENCRYPTION_KEYS` | empty | Other MFA keys, as `ID:key` separated by commas or new lines; an ID has 1 to 32 lowercase letters, digits, `-` or `_`. See "Rotating the MFA key" |
+| `MFA_ENCRYPTION_KEYS_FILE` | empty | File holding the value of `MFA_ENCRYPTION_KEYS`, for a secrets manager or a Docker secret; not with `MFA_ENCRYPTION_KEYS` |
+| `MFA_ENCRYPTION_KEY_ID` | the only key | ID of the key that encrypts; required with more than one key |
 | `SIGNUP_ENABLED` | `true` | `false` for an application open by invitation only: `POST /signup` answers 403 `signup_disabled`, and email codes and OAuth sign-in reach existing accounts only (an unknown address gets no email, and OAuth comes back with `error=signup_disabled`). `POST /invite` and `POST /admin/users` still create users |
 | `ANONYMOUS_SIGN_IN_ENABLED` | `false` | `true` opens `POST /anonymous`; needs `SIGNUP_ENABLED=true` |
 | `UNCONFIRMED_USER_RETENTION` | `0`: kept | How long an account that never confirmed its address nor signed in is kept, see "Cleanup"; at least `24h`, for example `168h` |
