@@ -3,11 +3,9 @@ package mail
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	netmail "net/mail"
 	"net/textproto"
@@ -28,14 +26,22 @@ type plaintextServer struct {
 	commands []string
 	done     sync.WaitGroup
 	err      error
+	// replies replaces the reply to a command; "." is the end of the email's content. An empty
+	// reply hangs up instead.
+	replies map[string]string
 }
 
 func startPlaintextServer(t *testing.T) *plaintextServer {
 	t.Helper()
+	return startScriptedServer(t, nil)
+}
+
+func startScriptedServer(t *testing.T, replies map[string]string) *plaintextServer {
+	t.Helper()
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	server := &plaintextServer{listener: listener}
+	server := &plaintextServer{listener: listener, replies: replies}
 	server.done.Go(func() { server.err = server.serveOne() })
 	t.Cleanup(func() {
 		server.done.Wait()
@@ -70,6 +76,16 @@ func (server *plaintextServer) serveOne() (err error) {
 		server.mutex.Lock()
 		server.commands = append(server.commands, command)
 		server.mutex.Unlock()
+		scripted, found := server.replies[command]
+		if found && scripted == "" {
+			return nil
+		}
+		if found {
+			if err := writer.PrintfLine("%s", scripted); err != nil {
+				return err
+			}
+			continue
+		}
 		switch command {
 		case "EHLO":
 			err = writer.PrintfLine("250-test\r\n250 8BITMIME")
@@ -80,7 +96,15 @@ func (server *plaintextServer) serveOne() (err error) {
 			if _, err := reader.ReadDotLines(); err != nil {
 				return err
 			}
-			err = writer.PrintfLine("250 queued")
+			end, found := server.replies["."]
+			switch {
+			case found && end == "":
+				return nil
+			case found:
+				err = writer.PrintfLine("%s", end)
+			default:
+				err = writer.PrintfLine("250 queued")
+			}
 		case "QUIT":
 			return writer.PrintfLine("221 bye")
 		default:
@@ -129,22 +153,15 @@ func TestSendingWithoutRequiredTLSGoesOnInClear(t *testing.T) {
 	assert.Contains(t, server.received(), "DATA")
 }
 
-// failingSender fails every message with err.
-type failingSender struct{ err error }
+func TestAMissingSTARTTLSGivesItsReasonAndCanBeTriedAgain(t *testing.T) {
+	server := startPlaintextServer(t)
 
-func (sender failingSender) Send(context.Context, Message) error { return sender.err }
+	err := server.sender(t, true).Send(t.Context(), testMessage)
 
-func TestAMissingSTARTTLSIsLoggedWithItsReason(t *testing.T) {
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	background := NewBackground(failingSender{err: ErrSTARTTLSNotOffered}, time.Second)
-
-	require.NoError(t, background.Send(t.Context(), testMessage))
-	background.Wait()
-
-	assert.Contains(t, logs.String(), "reason=starttls_not_offered")
+	var failure *DeliveryError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, ResultTransient, failure.Result)
+	assert.Equal(t, "starttls_not_offered", failure.Error())
 }
 
 func TestOnlyLoopbackAddressesAndLocalhostCountAsLocalHosts(t *testing.T) {

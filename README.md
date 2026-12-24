@@ -153,6 +153,7 @@ An access token never exceeds 7,936 bytes, so that the `Authorization` line fits
 The service deletes the rows it no longer needs at startup, then every hour:
 
 - refresh tokens, email links and codes, OAuth states and codes, and second factor challenges that expired or were used more than 24 hours ago. Until then, a late request still gets its precise reason (`link_used`, `link_expired`, `refresh_token_reused`, `refresh_token_expired`); after, it gets `unknown_link` or `unknown_refresh_token`;
+- what became of each email, 24 hours after it was sent or given up, or after its link expired;
 - sessions revoked more than 24 hours ago, and sessions whose refresh tokens have all been deleted;
 - accounts that never confirmed their address nor signed in, only when `UNCONFIRMED_USER_RETENTION` is set (for example `168h`, 7 days): created more than that long ago and without a link still valid, so that an address used for a sign-up its owner never confirmed, or for an invitation never accepted, becomes free again. By default the service keeps them, since deleting accounts is the operator's choice; `GET /admin/users` lists them. Anonymous and soft-deleted users stay. An account that a table of the application references without `ON DELETE CASCADE` is kept, with a warning in the logs.
 
@@ -175,7 +176,7 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 
 Password rules follow NIST SP 800-63B: length first, no composition rules. The minimum length is 15 characters by default, what NIST asks of a password that is the only factor; `PASSWORD_MIN_LENGTH` lowers it to 8 at least, NIST's minimum for a password used with a second factor, for applications that cannot impose 15 characters. The list of common passwords is embedded (`internal/password/common_passwords.txt.gz`, about 477,000 entries, decompressed on the first check): no password, nor any part of its hash, leaves the service. It comes from SecLists' "1 million" list (MIT license, see `common_passwords.LICENSE`), reduced to entries of 8 characters or more, in lowercase; the comparison ignores case.
 
-Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `reauthentication_needed` (401), `reauthentication_not_valid`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `signup_disabled` (403, from `POST /signup` with `SIGNUP_ENABLED=false`), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `no_verified_factor` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `forbidden`, `user_not_found` and `internal_error`.
+Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `reauthentication_needed` (401), `reauthentication_not_valid`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `email_queue_full` (503, with `Retry-After`, see "Email delivery"), `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `signup_disabled` (403, from `POST /signup` with `SIGNUP_ENABLED=false`), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `no_verified_factor` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `forbidden`, `user_not_found` and `internal_error`.
 
 A reason is only precise if it reveals nothing about other accounts: a link, a refresh token or an authorization code are random secrets that only their holder can present, whereas an address and a six-digit code can be guessed. The one exception is `too_many_code_attempts`: it tells that someone has been guessing codes, but only to a caller who already knows the address and sends codes for it.
 
@@ -201,7 +202,32 @@ When SMTP is configured, confirmation is mandatory unless `EMAIL_CONFIRMATION_RE
 
 Without mandatory confirmation, either because SMTP is not configured or because `EMAIL_CONFIRMATION_REQUIRED=false`, `POST /signup` answers 409 `email_taken` to an address that is already registered, and the service logs a warning at startup. An identical response in both cases is impossible: a successful sign-up opens a session, which cannot be handed out for an existing account, and without an email nothing else can tell the owner of the address apart from someone else. GoTrue does the same. The gateway's rate limit then only slows enumeration; set up SMTP and keep confirmation mandatory in production.
 
-Emails are sent in the background, after the response: a sending failure shows up in the service's logs, not in the response.
+### Email delivery
+
+A successful response means the email is stored in the database (`auth.email_deliveries`), not that it has arrived. Each instance then sends the waiting emails over at most `EMAIL_CONCURRENCY` connections at once:
+
+| Outcome of an attempt | What happens |
+| --- | --- |
+| The server takes the email | `sent` |
+| The server cannot be reached, refuses the credentials, does not offer STARTTLS, or answers 4xx | Tried again after 10 s, 30 s, 1 min, 2 min, 5 min, 15 min, then every 30 min, until the link of the email expires: `expired` |
+| The server refuses the sender, the recipient or the content (5xx) | `failed`, not tried again |
+| The whole email was handed over but the reply was lost, or the service was killed meanwhile | Tried once more, with the same `Message-ID`; if that outcome is lost too, `uncertain` |
+
+**An email can therefore arrive twice**, with the same link: when the server's last reply is lost, nothing tells whether it took the email. An email whose link was used, replaced by a newer one, cancelled or expired is never sent, nor is the email of a deleted account. A notice, which has no link, is worth sending for 24 hours.
+
+**Full queue.** Once `EMAIL_QUEUE_LIMIT` emails are waiting, all instances together, requests that send one answer 503 `email_queue_full` with `Retry-After`, for any address, before anything is looked up or changed: the answer reveals no account, and earlier links keep working. Concurrent requests can go slightly beyond the limit. Sign-up goes on without its email when confirmation is not mandatory; `POST /resend` sends it later.
+
+**Restart.** On shutdown the service starts no new attempt, gives those in progress 5 seconds, and leaves the rest in the database for the next start. An attempt whose process was killed is taken again 2 minutes later.
+
+**Confidentiality.** The recipient, subject and content are encrypted (AES-256-GCM) with a key derived from `JWT_SIGNING_KEY`, and erased as soon as the email is sent or given up. After a change of `JWT_SIGNING_KEY`, the few emails still waiting under the old key are not sent, and their users ask for a new one; to avoid it, wait until `auth emails status` shows nothing waiting. The rest of the row (account ID, kind, status, dates, reason) is deleted after 24 hours, see "Cleanup". Logs name an email by its ID and kind, with a reason such as `smtp_recipient: reply 550`, never by its recipient, subject or content.
+
+**Watching it.** `auth emails status` counts the emails by status and gives the age of the oldest one waiting. In the logs, alert on:
+
+- `emails are waiting`: logged every minute while the oldest email has waited for more than 5 minutes, or the queue is 80% full. The mail server is unavailable or too slow: see the reasons of `email not sent yet`, and raise `EMAIL_CONCURRENCY` if the server accepts more connections;
+- `email not sent`: a refusal, or an outcome lost twice;
+- `emails ended without being sent`: links expired before the server took their email.
+
+Nothing needs to be done once the server is back: the waiting emails go out by themselves, at their next attempt.
 
 ### Email templates
 
@@ -297,7 +323,7 @@ On first sign-in, an existing account with the same address receives the provide
 | `REFRESH_TOKEN_LIFETIME` | `720h` | Refresh token lifetime |
 | `SMTP_HOST` | empty: emails disabled | SMTP server |
 | `SMTP_PORT` | `587` | `465` for TLS from the start of the connection; otherwise STARTTLS, which the server must offer (see `SMTP_REQUIRE_TLS`) |
-| `SMTP_REQUIRE_TLS` | `true` | `true` refuses to send to a server that does not offer STARTTLS on a port other than 465: the email is not sent and the failure is logged with the reason `starttls_not_offered`. `false` sends in clear to such a server, only for a local test server such as Mailpit (see "Running"); the service logs a warning at startup when `SMTP_HOST` is then neither `localhost` nor a loopback address |
+| `SMTP_REQUIRE_TLS` | `true` | `true` refuses to send to a server that does not offer STARTTLS on a port other than 465: the email waits and is tried again (see "Email delivery"), and the failure is logged with the reason `starttls_not_offered`. `false` sends in clear to such a server, only for a local test server such as Mailpit (see "Running"); the service logs a warning at startup when `SMTP_HOST` is then neither `localhost` nor a loopback address |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | empty | SMTP credentials, only sent over an encrypted connection (or to localhost) |
 | `SMTP_SENDER` | required with `SMTP_HOST` | Sender, for example `Baseveo <no-reply@example.com>` |
 | `SITE_URL` | required with `SMTP_HOST` or an OAuth provider | Application page opened by links, and default return after OAuth, in http or https |
@@ -314,6 +340,8 @@ On first sign-in, an existing account with the same address receives the provide
 | `OAUTH_<NAME>_SCOPES` | `email` | Scopes requested besides `openid`, separated by commas or spaces |
 | `EMAIL_CONFIRMATION_REQUIRED` | `true` with `SMTP_HOST`, `false` without | `true` refuses sign-in until the address is confirmed, and keeps sign-up from revealing accounts; requires `SMTP_HOST`. `false` opens a session at sign-up but answers 409 `email_taken` to a registered address |
 | `EMAIL_TEMPLATES_DIR` | empty: built-in templates | Directory of email templates, see "Email templates"; requires `SMTP_HOST` |
+| `EMAIL_QUEUE_LIMIT` | `10000` | Emails that may wait, all instances together, before requests that send one answer 503 `email_queue_full`; from 1 to 1000000. See "Email delivery" |
+| `EMAIL_CONCURRENCY` | `4` | SMTP connections an instance opens at once, from 1 to 100; stay under what the mail server allows |
 | `MFA_ENCRYPTION_KEY` | empty: second factor disabled | Base64 AES-256 key that encrypts TOTP secrets and keys the digests of recovery codes, the key `legacy`; `auth generate-mfa-key` creates one. Keep it outside the database, and do not lose it |
 | `MFA_ENCRYPTION_KEYS` | empty | Other MFA keys, as `ID:key` separated by commas or new lines; an ID has 1 to 32 lowercase letters, digits, `-` or `_`. See "Rotating the MFA key" |
 | `MFA_ENCRYPTION_KEYS_FILE` | empty | File holding the value of `MFA_ENCRYPTION_KEYS`, for a secrets manager or a Docker secret; not with `MFA_ENCRYPTION_KEYS` |

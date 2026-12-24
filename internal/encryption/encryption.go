@@ -10,6 +10,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -54,6 +55,10 @@ func ParseKey(encoded string) (*Key, error) {
 	if err != nil || len(raw) != KeyBytes {
 		return nil, ErrInvalidKey
 	}
+	return newKey(raw)
+}
+
+func newKey(raw []byte) (*Key, error) {
 	block, err := aes.NewCipher(raw)
 	if err != nil {
 		return nil, fmt.Errorf("create AES cipher: %w", err)
@@ -67,6 +72,21 @@ func ParseKey(encoded string) (*Key, error) {
 		return nil, fmt.Errorf("derive digest key: %w", err)
 	}
 	return &Key{aead: aead, digestKey: digestKey}, nil
+}
+
+// DeriveKey returns the key that secret gives for one use, which info names: keys derived for
+// different uses are unrelated, and none reveals the secret.
+func DeriveKey(secret, info string) (*Key, error) {
+	raw, err := hkdf.Key(sha256.New, []byte(secret), nil, info, KeyBytes)
+	if err != nil {
+		return nil, fmt.Errorf("derive key: %w", err)
+	}
+	return newKey(raw)
+}
+
+// ID tells keys apart without revealing them.
+func (key *Key) ID() string {
+	return hex.EncodeToString(key.Digest([]byte("key ID"))[:8])
 }
 
 // Seal encrypts plaintext with a random nonce drawn from random. associatedData is not stored

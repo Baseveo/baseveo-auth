@@ -13,7 +13,7 @@ import (
 
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
 	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
-	"github.com/baseveo/baseveo-auth/internal/mail"
+	"github.com/baseveo/baseveo-auth/internal/mailqueue"
 )
 
 // tokenBytes is the size of refresh and link tokens: 256 bits cannot be guessed.
@@ -32,9 +32,11 @@ type AccessTokenIssuer interface {
 	Issue(subject accesstoken.Subject) (accesstoken.Token, error)
 }
 
-// Mailer sends emails. Production uses a mail.Background, so Send returns before delivery.
+// Mailer accepts emails and delivers them later. Production uses a mailqueue.Queue.
 type Mailer interface {
-	Send(ctx context.Context, message mail.Message) error
+	// Admit returns mailqueue.ErrFull when no more emails are accepted for now.
+	Admit(ctx context.Context) error
+	Enqueue(ctx context.Context, email mailqueue.Email) error
 }
 
 // Dependencies are the collaborators of a Service.
@@ -142,6 +144,16 @@ func (service *Service) SignUp(ctx context.Context, email, password string, data
 	if err != nil {
 		return SignUpResult{}, err
 	}
+	// Without a mandatory confirmation, sign-up does not depend on the mail server: a full queue
+	// only costs the new user their confirmation email, which POST /resend sends later.
+	admission := service.admitEmail(ctx)
+	switch {
+	case admission == nil, errors.Is(admission, ErrEmailDisabled):
+	case errors.Is(admission, mailqueue.ErrFull) && !service.dependencies.EmailConfirmationRequired:
+		slog.WarnContext(ctx, "sign-up without a confirmation email: too many emails are waiting")
+	default:
+		return SignUpResult{}, admission
+	}
 	user, err := service.registerUser(ctx, email, password, time.Time{}, data)
 	if errors.Is(err, ErrEmailTaken) && service.dependencies.EmailConfirmationRequired {
 		return SignUpResult{}, service.resendToExistingUser(ctx, email, page)
@@ -150,7 +162,7 @@ func (service *Service) SignUp(ctx context.Context, email, password string, data
 		return SignUpResult{}, err
 	}
 
-	if service.dependencies.Mailer != nil {
+	if admission == nil {
 		if err := service.sendLink(ctx, user, PurposeEmailConfirmation, page); err != nil {
 			return SignUpResult{}, err
 		}

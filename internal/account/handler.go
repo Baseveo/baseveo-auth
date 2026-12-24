@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
+	"github.com/baseveo/baseveo-auth/internal/mailqueue"
 	"github.com/baseveo/baseveo-go/httperror"
 	"github.com/baseveo/baseveo-go/suggest"
 )
@@ -225,6 +226,7 @@ func (handler *Handler) signUp(writer http.ResponseWriter, request *http.Request
 	case errors.Is(err, ErrSignUpDisabled):
 		writeError(writer, http.StatusForbidden, "signup_disabled", ErrSignUpDisabled.Error())
 	case writeCredentialsError(writer, err):
+	case writeEmailUnavailable(writer, err):
 	case err != nil:
 		writeInternalError(writer, request, err)
 	case result.Session == nil:
@@ -361,8 +363,7 @@ func (handler *Handler) updateUser(writer http.ResponseWriter, request *http.Req
 		httperror.Write(writer, http.StatusUnprocessableEntity, httperror.Response{
 			Error: "anonymous_user", Message: "give an email address and confirm it before choosing a password", Parameter: "password",
 		})
-	case errors.Is(err, ErrEmailDisabled):
-		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())
+	case writeEmailUnavailable(writer, err):
 	case errors.Is(err, ErrTooManyEmails):
 		seconds := strconv.Itoa(int(minimumEmailInterval.Seconds()))
 		writer.Header().Set("Retry-After", seconds)
@@ -388,8 +389,7 @@ func (handler *Handler) reauthenticate(writer http.ResponseWriter, request *http
 
 	err := handler.service.Reauthenticate(request.Context(), NewCaller(claims))
 	switch {
-	case errors.Is(err, ErrEmailDisabled):
-		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())
+	case writeEmailUnavailable(writer, err):
 	case errors.Is(err, ErrAnonymousUser):
 		writeError(writer, http.StatusUnprocessableEntity, "anonymous_user", "an anonymous user has no address to send a code to")
 	case errors.Is(err, ErrTooManyEmails):
@@ -529,8 +529,7 @@ func writeEmailResult(writer http.ResponseWriter, request *http.Request, err err
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
 			Error: "invalid_request", Reason: metadataError.Reason, Message: metadataError.Message, Parameter: metadataError.Field,
 		})
-	case errors.Is(err, ErrEmailDisabled):
-		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())
+	case writeEmailUnavailable(writer, err):
 	case errors.Is(err, ErrInvalidEmail):
 		httperror.Write(writer, http.StatusUnprocessableEntity, httperror.Response{Error: "invalid_email", Message: ErrInvalidEmail.Error(), Parameter: "email"})
 	case errors.Is(err, ErrRedirectNotAllowed):
@@ -764,4 +763,22 @@ func writeJSON(writer http.ResponseWriter, status int, body any) {
 	if err := json.NewEncoder(writer).Encode(body); err != nil {
 		slog.Warn("response not written", "error", err)
 	}
+}
+
+// emailQueueRetryAfter is when a request refused by a full email queue is worth sending again.
+const emailQueueRetryAfter = time.Minute
+
+// writeEmailUnavailable answers a request that needs to send an email when none can be, and
+// returns false for any other error. Neither answer depends on the account.
+func writeEmailUnavailable(writer http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, ErrEmailDisabled):
+		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())
+	case errors.Is(err, mailqueue.ErrFull):
+		writer.Header().Set("Retry-After", strconv.Itoa(int(emailQueueRetryAfter.Seconds())))
+		writeError(writer, http.StatusServiceUnavailable, "email_queue_full", mailqueue.ErrFull.Error()+": try again later")
+	default:
+		return false
+	}
+	return true
 }
