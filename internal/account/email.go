@@ -12,6 +12,7 @@ import (
 
 	"github.com/baseveo/baseveo-auth/internal/emailtemplate"
 	"github.com/baseveo/baseveo-auth/internal/mail"
+	"github.com/baseveo/baseveo-auth/internal/mailqueue"
 )
 
 const (
@@ -22,6 +23,8 @@ const (
 	invitationLifetime        = 24 * time.Hour
 	// reauthenticationLifetime is how long a reauthentication code works.
 	reauthenticationLifetime = reauthenticationWindow
+	// noticeLifetime is how long an email without a link stays worth sending.
+	noticeLifetime = 24 * time.Hour
 	// minimumEmailInterval keeps anyone from flooding a mailbox by asking for links in a loop,
 	// and bounds how fast codes can be guessed.
 	minimumEmailInterval = time.Minute
@@ -212,6 +215,9 @@ func (service *Service) RequestMagicLink(ctx context.Context, email string, crea
 	if err != nil {
 		return err
 	}
+	if err := service.admitEmail(ctx); err != nil {
+		return err
+	}
 
 	storedUser, err := service.dependencies.Store.FindUserByEmail(ctx, normalizedEmail)
 	switch {
@@ -263,6 +269,9 @@ func (service *Service) ResendConfirmation(ctx context.Context, email, redirectT
 	if err != nil {
 		return err
 	}
+	if err := service.admitEmail(ctx); err != nil {
+		return err
+	}
 	return service.resendToExistingUser(ctx, email, page)
 }
 
@@ -279,6 +288,9 @@ func (service *Service) RequestPasswordRecovery(ctx context.Context, email, redi
 	}
 	page, err := service.emailRedirect(redirectTo)
 	if err != nil {
+		return err
+	}
+	if err := service.admitEmail(ctx); err != nil {
 		return err
 	}
 
@@ -377,16 +389,20 @@ func (service *Service) sendLink(ctx context.Context, user User, purpose Purpose
 		return err
 	}
 	data := emailtemplate.Data{Email: user.Email, Link: service.linkURL(purpose, issued.Token, page), Code: issued.Code}
-	if err := service.sendEmail(ctx, emailKind(purpose), user.Email, data); err != nil {
+	if err := service.sendEmail(ctx, emailKind(purpose), issued, user.Email, data); err != nil {
 		return fmt.Errorf("send link: %w", err)
 	}
 	return nil
 }
 
-// issuedLink is a one-time token and its code, as the email carries them.
+// issuedLink is a one-time token and its code, as the email carries them, with what ties the
+// email to the stored token.
 type issuedLink struct {
-	Token string
-	Code  string
+	Token     string
+	Code      string
+	UserID    string
+	Hash      []byte
+	ExpiresAt time.Time
 }
 
 // issueLink stores a new one-time token and code for the user. address is the address an
@@ -429,14 +445,15 @@ func (service *Service) drawLink(userID string, purpose Purpose, address, codeBi
 		return issuedLink{}, NewOneTimeToken{}, fmt.Errorf("generate code: %w", err)
 	}
 	now := service.dependencies.Now()
-	return issuedLink{Token: token, Code: code}, NewOneTimeToken{
-		Hash:      hashToken(token),
+	hash, expiresAt := hashToken(token), now.Add(linkLifetime(purpose))
+	return issuedLink{Token: token, Code: code, UserID: userID, Hash: hash, ExpiresAt: expiresAt}, NewOneTimeToken{
+		Hash:      hash,
 		CodeHash:  boundCodeHash(codeBinding, code),
 		UserID:    userID,
 		Purpose:   purpose,
 		Email:     address,
 		CreatedAt: now,
-		ExpiresAt: now.Add(linkLifetime(purpose)),
+		ExpiresAt: expiresAt,
 	}, nil
 }
 
@@ -535,11 +552,25 @@ func emailKind(purpose Purpose) emailtemplate.Kind {
 	}
 }
 
-// sendEmail renders the email of this kind and hands it to the mailer. Templates are checked at
+// admitEmail tells whether an email can be accepted. A request that may send one calls it before
+// it reads or changes anything about an account: the answer is then the same for every address,
+// and a refused request has not replaced an earlier link.
+func (service *Service) admitEmail(ctx context.Context) error {
+	if service.dependencies.Mailer == nil {
+		return ErrEmailDisabled
+	}
+	if err := service.dependencies.Mailer.Admit(ctx); err != nil {
+		return fmt.Errorf("accept an email: %w", err)
+	}
+	return nil
+}
+
+// sendEmail renders the email of this kind and hands it to the mailer, which only delivers it
+// while the token of issued works. Templates are checked at
 // startup, so rendering does not fail in practice; if it does, the failure is logged like a
 // delivery failure and not returned, so that the response stays the same whether or not an email
 // was due, as it does when delivery fails.
-func (service *Service) sendEmail(ctx context.Context, kind emailtemplate.Kind, recipient string, data emailtemplate.Data) error {
+func (service *Service) sendEmail(ctx context.Context, kind emailtemplate.Kind, issued issuedLink, recipient string, data emailtemplate.Data) error {
 	if service.dependencies.SiteURL != nil {
 		data.SiteURL = service.dependencies.SiteURL.String()
 	}
@@ -548,5 +579,8 @@ func (service *Service) sendEmail(ctx context.Context, kind emailtemplate.Kind, 
 		slog.ErrorContext(ctx, "email not sent", "kind", kind, "error", err)
 		return nil
 	}
-	return service.dependencies.Mailer.Send(ctx, mail.Message{To: recipient, Subject: email.Subject, Body: email.Text, HTML: email.HTML})
+	return service.dependencies.Mailer.Enqueue(ctx, mailqueue.Email{
+		UserID: issued.UserID, TokenHash: issued.Hash, Kind: string(kind), ExpiresAt: issued.ExpiresAt,
+		Message: mail.Message{To: recipient, Subject: email.Subject, Body: email.Text, HTML: email.HTML},
+	})
 }

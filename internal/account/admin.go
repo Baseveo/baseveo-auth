@@ -263,8 +263,7 @@ func (handler *Handler) invite(writer http.ResponseWriter, request *http.Request
 
 	user, err := handler.service.Invite(request.Context(), body.Email, body.Data, body.RedirectTo)
 	switch {
-	case errors.Is(err, ErrEmailDisabled):
-		writeError(writer, http.StatusServiceUnavailable, "email_disabled", ErrEmailDisabled.Error())
+	case writeEmailUnavailable(writer, err):
 	case writeCredentialsError(writer, err):
 	case err != nil:
 		writeInternalError(writer, request, err)

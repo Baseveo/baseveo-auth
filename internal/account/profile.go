@@ -91,6 +91,11 @@ func (service *Service) UpdateUser(ctx context.Context, caller Caller, update Us
 			return User{}, err
 		}
 	}
+	if newEmail != "" {
+		if err := service.admitEmail(ctx); err != nil {
+			return User{}, err
+		}
+	}
 	// Checked after the fields, so that a refused field does not use up the proof.
 	if (update.Password != nil || update.Email != nil) && !current.IsAnonymous {
 		if err := service.requireFreshProof(ctx, caller, current, update); err != nil {
@@ -207,11 +212,14 @@ func (service *Service) Reauthenticate(ctx context.Context, caller Caller) error
 	if current.IsAnonymous || current.Email == "" {
 		return ErrAnonymousUser
 	}
+	if err := service.admitEmail(ctx); err != nil {
+		return err
+	}
 	issued, err := service.issueBoundLink(ctx, current.ID, PurposeReauthentication, current.Email, caller.SessionID, true)
 	if err != nil {
 		return err
 	}
-	if err := service.sendEmail(ctx, emailtemplate.Reauthentication, current.Email, emailtemplate.Data{Email: current.Email, Code: issued.Code}); err != nil {
+	if err := service.sendEmail(ctx, emailtemplate.Reauthentication, issued, current.Email, emailtemplate.Data{Email: current.Email, Code: issued.Code}); err != nil {
 		return fmt.Errorf("send reauthentication code: %w", err)
 	}
 	return nil
@@ -249,7 +257,7 @@ func (service *Service) requestEmailChange(ctx context.Context, current User, ne
 		return fmt.Errorf("record pending email: %w", err)
 	}
 	link := emailtemplate.Data{Email: current.Email, NewEmail: newEmail, Link: service.linkURL(PurposeEmailChange, issued.Token, page), Code: issued.Code}
-	if err := service.sendEmail(ctx, emailtemplate.EmailChange, newEmail, link); err != nil {
+	if err := service.sendEmail(ctx, emailtemplate.EmailChange, issued, newEmail, link); err != nil {
 		return fmt.Errorf("send email change link: %w", err)
 	}
 	if current.Email == "" {
@@ -260,7 +268,7 @@ func (service *Service) requestEmailChange(ctx context.Context, current User, ne
 		confirmation := emailtemplate.Data{
 			Email: current.Email, NewEmail: newEmail, Link: service.linkURL(PurposeEmailChange, issuedForCurrent.Token, page), Code: issuedForCurrent.Code,
 		}
-		if err := service.sendEmail(ctx, emailtemplate.EmailChangeCurrent, current.Email, confirmation); err != nil {
+		if err := service.sendEmail(ctx, emailtemplate.EmailChangeCurrent, issuedForCurrent, current.Email, confirmation); err != nil {
 			return fmt.Errorf("send email change link to the current address: %w", err)
 		}
 		return nil
@@ -268,7 +276,8 @@ func (service *Service) requestEmailChange(ctx context.Context, current User, ne
 	// The notice tells the current address about a change it does not confirm, so that the owner
 	// notices when someone with a stolen session moves the account away.
 	notice := emailtemplate.Data{Email: current.Email, NewEmail: newEmail}
-	if err := service.sendEmail(ctx, emailtemplate.EmailChangeNotice, current.Email, notice); err != nil {
+	withoutLink := issuedLink{UserID: current.ID, ExpiresAt: now.Add(noticeLifetime)}
+	if err := service.sendEmail(ctx, emailtemplate.EmailChangeNotice, withoutLink, current.Email, notice); err != nil {
 		return fmt.Errorf("send email change notice: %w", err)
 	}
 	return nil

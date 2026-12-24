@@ -107,3 +107,18 @@ func TestDigestDependsOnTheMessageAndTheKey(t *testing.T) {
 	assert.NotEqual(t, digest, newKey(t, 2).Digest([]byte("code")))
 	assert.Len(t, digest, 32)
 }
+
+func TestDerivedKeysDifferByUseAndSecret(t *testing.T) {
+	key, err := encryption.DeriveKey("secret", "use")
+	require.NoError(t, err)
+	same, err := encryption.DeriveKey("secret", "use")
+	require.NoError(t, err)
+	otherUse, err := encryption.DeriveKey("secret", "other use")
+	require.NoError(t, err)
+	otherSecret, err := encryption.DeriveKey("other secret", "use")
+	require.NoError(t, err)
+
+	assert.Equal(t, key.ID(), same.ID())
+	assert.NotEqual(t, key.ID(), otherUse.ID())
+	assert.NotEqual(t, key.ID(), otherSecret.ID())
+}

@@ -60,6 +60,11 @@ var cleanupStatements = []struct {
 		DELETE FROM auth.password_failures WHERE ctid IN (
 			SELECT ctid FROM auth.password_failures WHERE failed_at < $1 LIMIT $2
 		)`},
+	// Expired ones too, finished or not: without SMTP_HOST, nothing else ends those left over.
+	{"email deliveries", `
+		DELETE FROM auth.email_deliveries WHERE id IN (
+			SELECT id FROM auth.email_deliveries WHERE finished_at < $1 OR expires_at < $1 LIMIT $2
+		)`},
 }
 
 // unconfirmedUser selects, in auth.users named users, an account created before $1 that never
@@ -79,6 +84,7 @@ func (store *Store) Clean(ctx context.Context, policy cleanup.Policy) (cleanup.R
 		deleted = []*int64{
 			&result.RefreshTokens, &result.Sessions, &result.OneTimeTokens,
 			&result.OAuthFlows, &result.OAuthCodes, &result.Challenges, &result.PasswordFailures,
+			&result.EmailDeliveries,
 		}
 	)
 	for index, statement := range cleanupStatements {

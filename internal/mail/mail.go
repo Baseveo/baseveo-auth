@@ -1,5 +1,5 @@
-// Package mail sends emails over SMTP, in plain text or in plain text and HTML, in the background so that a slow mail server
-// neither delays responses nor reveals through timing whether an account exists.
+// Package mail sends one email over SMTP, in plain text or in plain text and HTML, and tells
+// whether a failure is worth another attempt. Package mailqueue decides when to send.
 package mail
 
 import (
@@ -19,14 +19,13 @@ import (
 	"net/smtp"
 	"net/textproto"
 	"strings"
-	"sync"
 	"time"
 )
 
 // implicitTLSPort is the SMTP submission port where TLS starts with the connection (RFC 8314).
 const implicitTLSPort = "465"
 
-// ReasonSTARTTLSNotOffered is the reason logged when a server does not offer STARTTLS.
+// ReasonSTARTTLSNotOffered is the reason given when a server does not offer STARTTLS.
 const ReasonSTARTTLSNotOffered = "starttls_not_offered"
 
 // ErrSTARTTLSNotOffered refuses to go on with a server that does not offer STARTTLS while TLS is
@@ -36,6 +35,8 @@ var ErrSTARTTLSNotOffered = errors.New("the SMTP server does not offer STARTTLS:
 
 // Message is one email to one recipient.
 type Message struct {
+	// ID, in letters, digits and dashes, becomes the Message-ID; an empty one is drawn at random.
+	ID      string `json:"-"`
 	To      string
 	Subject string
 	// Body is the plain-text content.
@@ -71,32 +72,43 @@ func NewSMTPSender(settings SMTPSettings, now func() time.Time, random io.Reader
 	return &SMTPSender{settings: settings, now: now, random: random}
 }
 
-// Send delivers the message, giving up when ctx ends.
+// Send makes one attempt to deliver the message, giving up when ctx ends. Its errors are
+// *DeliveryError.
 func (sender *SMTPSender) Send(ctx context.Context, message Message) error {
 	content, err := sender.compose(message)
 	if err != nil {
-		return err
+		return &DeliveryError{Result: ResultPermanent, Step: "compose", cause: err}
 	}
 
 	connection, err := sender.dial(ctx)
 	if err != nil {
-		return err
+		return newDeliveryError("connect", err)
 	}
 	if deadline, found := ctx.Deadline(); found {
 		if err := connection.SetDeadline(deadline); err != nil {
-			return errors.Join(fmt.Errorf("set SMTP deadline: %w", err), connection.Close())
+			return errors.Join(newDeliveryError("connect", err), connection.Close())
 		}
 	}
+	// The SMTP client knows nothing of ctx: a deadline in the past is what stops it.
+	stopWatching := context.AfterFunc(ctx, func() {
+		if err := connection.SetDeadline(time.Unix(1, 0)); err != nil {
+			slog.DebugContext(ctx, "cannot interrupt an SMTP connection already closed", "error", err)
+		}
+	})
+	defer stopWatching()
 
 	client, err := smtp.NewClient(connection, sender.settings.Host)
 	if err != nil {
-		return errors.Join(fmt.Errorf("start SMTP session: %w", err), connection.Close())
+		return errors.Join(newDeliveryError("greeting", err), connection.Close())
 	}
 	if err := sender.deliver(client, message.To, content); err != nil {
-		return errors.Join(err, client.Close())
+		// Closing can only fail on a connection that is already gone.
+		_ = client.Close()
+		return err
 	}
+	// The server has taken the email: a failure to say goodbye changes nothing.
 	if err := client.Quit(); err != nil {
-		return fmt.Errorf("end SMTP session: %w", err)
+		_ = client.Close()
 	}
 	return nil
 }
@@ -125,34 +137,42 @@ func (sender *SMTPSender) deliver(client *smtp.Client, recipient string, content
 		switch {
 		case offered:
 			if err := client.StartTLS(sender.tlsConfig()); err != nil {
-				return fmt.Errorf("start TLS: %w", err)
+				return newDeliveryError("starttls", err)
 			}
 		case sender.settings.RequireTLS:
-			return ErrSTARTTLSNotOffered
+			return newDeliveryError("starttls", ErrSTARTTLSNotOffered)
 		}
 	}
 	if sender.settings.Username != "" {
 		// PlainAuth refuses to send the password over an unencrypted connection, except to localhost.
 		auth := smtp.PlainAuth("", sender.settings.Username, sender.settings.Password, sender.settings.Host)
 		if err := client.Auth(auth); err != nil {
-			return fmt.Errorf("authenticate to SMTP server: %w", err)
+			return newDeliveryError("authentication", err)
 		}
 	}
+	// From here on, the server's refusals are about this email.
 	if err := client.Mail(sender.settings.Sender.Address); err != nil {
-		return fmt.Errorf("set SMTP sender: %w", err)
+		return newMessageError("sender", err)
 	}
 	if err := client.Rcpt(recipient); err != nil {
-		return fmt.Errorf("set SMTP recipient: %w", err)
+		return newMessageError("recipient", err)
 	}
 	writer, err := client.Data()
 	if err != nil {
-		return fmt.Errorf("start SMTP data: %w", err)
+		return newMessageError("data", err)
 	}
+	// The writer is not closed after a failed write: closing ends the email, and the server could
+	// take a truncated one.
 	if _, err := writer.Write(content); err != nil {
-		return errors.Join(fmt.Errorf("write SMTP data: %w", err), writer.Close())
+		return newDeliveryError("content", err)
 	}
+	// Closing sends the end of the email, then waits for the reply that accepts it.
 	if err := writer.Close(); err != nil {
-		return fmt.Errorf("finish SMTP data: %w", err)
+		failure := newMessageError("acceptance", err)
+		if failure.Code == 0 {
+			failure.Result = ResultUncertain
+		}
+		return failure
 	}
 	return nil
 }
@@ -182,9 +202,13 @@ func (sender *SMTPSender) compose(message Message) ([]byte, error) {
 		return nil, errors.New("recipient and subject must fit on one line")
 	}
 
-	identifier := make([]byte, 16)
-	if _, err := io.ReadFull(sender.random, identifier); err != nil {
-		return nil, fmt.Errorf("generate message ID: %w", err)
+	identifier := message.ID
+	if identifier == "" {
+		random := make([]byte, 16)
+		if _, err := io.ReadFull(sender.random, random); err != nil {
+			return nil, fmt.Errorf("generate message ID: %w", err)
+		}
+		identifier = hex.EncodeToString(random)
 	}
 	senderAddress := sender.settings.Sender.Address
 	domain := senderAddress[strings.LastIndex(senderAddress, "@")+1:]
@@ -195,7 +219,7 @@ func (sender *SMTPSender) compose(message Message) ([]byte, error) {
 		"To: " + message.To,
 		"Subject: " + mime.QEncoding.Encode("utf-8", message.Subject),
 		"Date: " + sender.now().Format(time.RFC1123Z),
-		"Message-ID: <" + hex.EncodeToString(identifier) + "@" + domain + ">",
+		"Message-ID: <" + identifier + "@" + domain + ">",
 		"MIME-Version: 1.0",
 	}
 	if message.HTML == "" {
@@ -211,7 +235,7 @@ func (sender *SMTPSender) compose(message Message) ([]byte, error) {
 	parts := multipart.NewWriter(&content)
 	// Quoted-printable writes every "=" as "=3D", so "=_" never appears in an encoded part: the
 	// boundary cannot be mistaken for content.
-	if err := parts.SetBoundary("=_" + hex.EncodeToString(identifier)); err != nil {
+	if err := parts.SetBoundary("=_" + identifier); err != nil {
 		return nil, fmt.Errorf("set MIME boundary: %w", err)
 	}
 	headers = append(headers, "Content-Type: multipart/alternative; boundary=\""+parts.Boundary()+"\"")
@@ -250,44 +274,4 @@ func writeQuotedPrintable(destination io.Writer, text string) error {
 		return fmt.Errorf("encode body: %w", err)
 	}
 	return nil
-}
-
-// Sender is what Background hands messages to.
-type Sender interface {
-	Send(ctx context.Context, message Message) error
-}
-
-// Background sends messages on their own goroutine and logs the ones that fail.
-type Background struct {
-	next    Sender
-	timeout time.Duration
-	pending sync.WaitGroup
-}
-
-// NewBackground wraps next; each message gets timeout to be delivered.
-func NewBackground(next Sender, timeout time.Duration) *Background {
-	return &Background{next: next, timeout: timeout}
-}
-
-// Send returns at once. The caller's cancellation does not stop delivery, since the response
-// that triggered the email is usually already sent.
-func (background *Background) Send(ctx context.Context, message Message) error {
-	detached := context.WithoutCancel(ctx)
-	background.pending.Go(func() {
-		sendContext, cancel := context.WithTimeout(detached, background.timeout)
-		defer cancel()
-		if err := background.next.Send(sendContext, message); err != nil {
-			attributes := []any{"subject", message.Subject, "error", err}
-			if errors.Is(err, ErrSTARTTLSNotOffered) {
-				attributes = append(attributes, "reason", ReasonSTARTTLSNotOffered)
-			}
-			slog.ErrorContext(sendContext, "email not sent", attributes...)
-		}
-	})
-	return nil
-}
-
-// Wait blocks until every message handed over so far is sent or has failed.
-func (background *Background) Wait() {
-	background.pending.Wait()
 }

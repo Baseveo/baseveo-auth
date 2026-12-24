@@ -18,6 +18,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/accesstoken"
 	"github.com/baseveo/baseveo-auth/internal/account"
 	"github.com/baseveo/baseveo-auth/internal/mail"
+	"github.com/baseveo/baseveo-auth/internal/mailqueue"
 	"github.com/baseveo/baseveo-auth/internal/password"
 	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 )
@@ -47,13 +48,40 @@ const testSiteURL = "https://app.example.com/auth/callback?lang=fr"
 type recordingMailer struct {
 	mutex sync.Mutex
 	sent  []mail.Message
+	// emails are those of sent with what ties them to an account and a token.
+	emails []mailqueue.Email
+	full   bool
 }
 
-func (mailer *recordingMailer) Send(_ context.Context, message mail.Message) error {
+func (mailer *recordingMailer) Admit(context.Context) error {
 	mailer.mutex.Lock()
 	defer mailer.mutex.Unlock()
-	mailer.sent = append(mailer.sent, message)
+	if mailer.full {
+		return mailqueue.ErrFull
+	}
 	return nil
+}
+
+func (mailer *recordingMailer) Enqueue(_ context.Context, email mailqueue.Email) error {
+	mailer.mutex.Lock()
+	defer mailer.mutex.Unlock()
+	mailer.sent = append(mailer.sent, email.Message)
+	mailer.emails = append(mailer.emails, email)
+	return nil
+}
+
+func (mailer *recordingMailer) setFull(full bool) {
+	mailer.mutex.Lock()
+	defer mailer.mutex.Unlock()
+	mailer.full = full
+}
+
+func (mailer *recordingMailer) lastEmail(t *testing.T) mailqueue.Email {
+	t.Helper()
+	mailer.mutex.Lock()
+	defer mailer.mutex.Unlock()
+	require.NotEmpty(t, mailer.emails)
+	return mailer.emails[len(mailer.emails)-1]
 }
 
 func (mailer *recordingMailer) messages() []mail.Message {

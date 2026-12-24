@@ -109,6 +109,8 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		{name: "SMTP without site URL", values: withEmail(map[string]string{"SITE_URL": ""}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
 		{name: "relative site URL", values: withEmail(map[string]string{"SITE_URL": "/auth/callback"}), expectedProblem: "SITE_URL must be an absolute http or https URL"},
 		{name: "invalid SMTP port", values: withEmail(map[string]string{"SMTP_PORT": "smtp"}), expectedProblem: "SMTP_PORT must be a port number"},
+		{name: "empty email queue", values: withEmail(map[string]string{"EMAIL_QUEUE_LIMIT": "0"}), expectedProblem: "EMAIL_QUEUE_LIMIT must be a number from 1 to 1000000"},
+		{name: "unparsable email concurrency", values: withEmail(map[string]string{"EMAIL_CONCURRENCY": "many"}), expectedProblem: "EMAIL_CONCURRENCY must be a number from 1 to 100"},
 		{name: "unparsable SMTP TLS flag", values: withEmail(map[string]string{"SMTP_REQUIRE_TLS": "maybe"}), expectedProblem: "SMTP_REQUIRE_TLS must be true or false"},
 		{name: "OAuth client ID without secret", values: withOAuth(map[string]string{"OAUTH_GITHUB_CLIENT_SECRET": ""}), expectedProblem: "OAUTH_GITHUB_CLIENT_ID and OAUTH_GITHUB_CLIENT_SECRET must be set together"},
 		{name: "OAuth without public URL", values: withOAuth(map[string]string{"PUBLIC_URL": ""}), expectedProblem: "PUBLIC_URL must be the gateway's public http or https URL"},
@@ -681,4 +683,17 @@ func TestLoadRefusesAnUnconfirmedUserRetentionShorterThanALink(t *testing.T) {
 			assert.ErrorContains(t, err, "UNCONFIRMED_USER_RETENTION must be 0")
 		})
 	}
+}
+
+func TestTheEmailQueueHasDefaultLimitsAndAKeyThatFollowsTheSigningKey(t *testing.T) {
+	settings, err := config.Load(environment(withEmail(nil)))
+	require.NoError(t, err)
+	again, err := config.Load(environment(withEmail(map[string]string{"EMAIL_QUEUE_LIMIT": "50", "EMAIL_CONCURRENCY": "2"})))
+	require.NoError(t, err)
+
+	assert.Equal(t, 10000, settings.Email.QueueLimit)
+	assert.Equal(t, 4, settings.Email.Concurrency)
+	assert.Equal(t, 50, again.Email.QueueLimit)
+	assert.Equal(t, 2, again.Email.Concurrency)
+	assert.Equal(t, settings.Email.QueueKey.ID(), again.Email.QueueKey.ID())
 }

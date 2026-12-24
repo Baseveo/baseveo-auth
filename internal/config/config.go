@@ -69,9 +69,24 @@ type Config struct {
 // accounts is the operator's choice.
 const minimumUnconfirmedUserRetention = 24 * time.Hour
 
+const (
+	defaultEmailQueueLimit  = 10_000
+	maximumEmailQueueLimit  = 1_000_000
+	defaultEmailConcurrency = 4
+	maximumEmailConcurrency = 100
+	emailQueueKeyInfo       = "baseveo-auth email queue"
+)
+
 // EmailConfig holds the settings of the features that send email.
 type EmailConfig struct {
-	SMTP                 mail.SMTPSettings
+	SMTP mail.SMTPSettings
+	// QueueKey encrypts the emails waiting in the database. It is derived from JWT_SIGNING_KEY,
+	// which every instance has and which already lets its holder open any session.
+	QueueKey *encryption.Key
+	// QueueLimit is how many emails may wait before requests that send one are refused.
+	QueueLimit int
+	// Concurrency is the most SMTP connections one instance opens at once.
+	Concurrency          int
 	ConfirmationRequired bool
 	// Templates are the built-in templates, replaced file by file by those of EMAIL_TEMPLATES_DIR.
 	Templates *emailtemplate.Set
@@ -149,6 +164,12 @@ func LoadFrom(lookup func(string) (string, bool), readFile func(string) ([]byte,
 	}
 
 	email, emailProblems := loadEmail(lookup)
+	if email != nil {
+		email.QueueKey, err = encryption.DeriveKey(valueOr(lookup, "JWT_SIGNING_KEY", ""), emailQueueKeyInfo)
+		if err != nil {
+			emailProblems = append(emailProblems, fmt.Errorf("derive the email queue key: %w", err))
+		}
+	}
 	problems = append(problems, emailProblems...)
 	oauthSettings, oauthProblems := loadOAuth(lookup)
 	problems = append(problems, oauthProblems...)
@@ -450,10 +471,21 @@ func loadEmail(lookup func(string) (string, bool)) (*EmailConfig, []error) {
 		problems = append(problems, fmt.Errorf("SMTP_SENDER must be an email address, such as \"Baseveo <no-reply@example.com>\": %w", err))
 	}
 
+	queueLimit, err := integerBetween(lookup, "EMAIL_QUEUE_LIMIT", defaultEmailQueueLimit, 1, maximumEmailQueueLimit)
+	if err != nil {
+		problems = append(problems, err)
+	}
+	concurrency, err := integerBetween(lookup, "EMAIL_CONCURRENCY", defaultEmailConcurrency, 1, maximumEmailConcurrency)
+	if err != nil {
+		problems = append(problems, err)
+	}
+
 	if len(problems) > 0 {
 		return nil, problems
 	}
 	return &EmailConfig{
+		QueueLimit:  queueLimit,
+		Concurrency: concurrency,
 		SMTP: mail.SMTPSettings{
 			Host:       host,
 			Port:       port,
@@ -472,6 +504,14 @@ func valueOr(lookup func(string) (string, bool), name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func integerBetween(lookup func(string) (string, bool), name string, fallback, lowest, highest int) (int, error) {
+	number, err := strconv.Atoi(valueOr(lookup, name, strconv.Itoa(fallback)))
+	if err != nil || number < lowest || number > highest {
+		return 0, fmt.Errorf("%s must be a number from %d to %d", name, lowest, highest)
+	}
+	return number, nil
 }
 
 func durationOr(lookup func(string) (string, bool), name string, fallback time.Duration) (time.Duration, error) {

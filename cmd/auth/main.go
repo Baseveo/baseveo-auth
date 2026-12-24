@@ -22,6 +22,7 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/encryption"
 	"github.com/baseveo/baseveo-auth/internal/health"
 	"github.com/baseveo/baseveo-auth/internal/mail"
+	"github.com/baseveo/baseveo-auth/internal/mailqueue"
 	"github.com/baseveo/baseveo-auth/internal/mfakeys"
 	"github.com/baseveo/baseveo-auth/internal/oauth"
 	"github.com/baseveo/baseveo-auth/internal/password"
@@ -37,8 +38,9 @@ var version = "dev"
 const (
 	readHeaderTimeout = 5 * time.Second
 	shutdownTimeout   = 10 * time.Second
-	// emailTimeout bounds the delivery of one email, connection to the SMTP server included.
-	emailTimeout = 30 * time.Second
+	// emailDrain is how long the emails being sent may take to finish once the service stops. It
+	// leaves time to record what became of them within the 10 seconds Docker gives by default.
+	emailDrain = 5 * time.Second
 	// oauthTimeout bounds each call to an OAuth provider, while the user's browser waits.
 	oauthTimeout = 10 * time.Second
 	// maximumConcurrentHashes caps password hashing at 4 × 64 MiB = 256 MiB.
@@ -76,6 +78,14 @@ func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "mfa-keys" {
 		if err := runMFAKeys(os.Args[2:]); err != nil {
 			slog.Error("mfa-keys", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// "auth emails status" counts the emails waiting and what became of the others.
+	if len(os.Args) >= 2 && os.Args[1] == "emails" {
+		if err := runEmails(os.Args[2:]); err != nil {
+			slog.Error("emails", "error", err)
 			os.Exit(1)
 		}
 		return
@@ -136,9 +146,26 @@ func run() error {
 		slog.Warn("MFA_ENCRYPTION_KEY is not set: second factors are off")
 	}
 	if settings.Email != nil {
-		emails := mail.NewBackground(mail.NewSMTPSender(settings.Email.SMTP, time.Now, rand.Reader), emailTimeout)
-		// Emails already accepted still go out when the service stops.
-		defer emails.Wait()
+		emails := mailqueue.New(mailqueue.Settings{
+			Store:       store,
+			Sender:      mail.NewSMTPSender(settings.Email.SMTP, time.Now, rand.Reader),
+			Key:         settings.Email.QueueKey,
+			Concurrency: settings.Email.Concurrency,
+			Limit:       settings.Email.QueueLimit,
+			Now:         time.Now,
+			Random:      rand.Reader,
+		})
+		emailContext, stopEmails := context.WithCancel(signalContext)
+		emailsDone := make(chan struct{})
+		go func() {
+			defer close(emailsDone)
+			emails.Run(emailContext, emailDrain)
+		}()
+		// The pool closes only once every outcome is recorded.
+		defer func() {
+			stopEmails()
+			<-emailsDone
+		}()
 		dependencies.Mailer = emails
 		dependencies.EmailConfirmationRequired = settings.Email.ConfirmationRequired
 		if !settings.Email.SMTP.RequireTLS && !mail.IsLocalHost(settings.Email.SMTP.Host) {

@@ -292,6 +292,9 @@ func (service *Service) Invite(ctx context.Context, email string, data Metadata,
 	if err != nil {
 		return User{}, err
 	}
+	if err := service.admitEmail(ctx); err != nil {
+		return User{}, err
+	}
 	user, err := service.createInvitedUser(ctx, email, data)
 	if err != nil {
 		return User{}, err
