@@ -121,6 +121,12 @@ var microsoftTenant = regexp.MustCompile(`^(common|organizations|consumers|[0-9a
 // oidcProviderName keeps names usable in environment variable names and URLs.
 var oidcProviderName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
+// Port returns the port the service listens on. It needs no other setting, for the healthcheck
+// command.
+func Port(lookup func(string) (string, bool)) string {
+	return valueOr(lookup, "PORT", "8001")
+}
+
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every
 // problem at once, so a misconfigured deployment is fixed in one pass. Files named by *_FILE
 // settings are read from disk.
@@ -220,7 +226,7 @@ func LoadFrom(lookup func(string) (string, bool), readFile func(string) ([]byte,
 	}
 
 	return Config{
-		Port:                     valueOr(lookup, "PORT", "8001"),
+		Port:                     Port(lookup),
 		DatabaseURL:              databaseURL,
 		SigningKey:               signingKey,
 		OtherPublicKeys:          otherPublicKeys,

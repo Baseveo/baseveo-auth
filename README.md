@@ -44,6 +44,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `POST /invite` | `service_role` key, `{"email", "data", "redirect_to"}` | 201 and the user; an invitation link is sent |
 | `GET /.well-known/jwks.json` | | 200 and `{"keys"}`, the accepted public keys; public cache of 5 minutes |
 | `GET /healthz` | | 200 and `{"service":"auth","status":"ok","version"}`: the release tag, or `dev` for a local build; through the gateway, `GET /auth/v1/healthz` with an API key |
+| `GET /readyz` | | Whether the service can serve requests now: 200, or 503 when the database does not answer, see [Readiness](#readiness) |
 
 The `/admin` and `/invite` routes serve Studio and server code. They only accept the `service_role` role, read from the `X-Baseveo-Role` header set by the gateway: 401 `missing_identity` without this header, 403 `forbidden` for `anon` or a signed-in user. The list goes from newest to oldest; `email` filters on part of the address, case-insensitively; `anonymous=true` keeps only anonymous users, `false` only the others; `per_page` is at most 1000. Creating a user applies the same rules as sign-up. Deleting a user deletes their sessions: their refresh tokens stop working, but their access tokens stay valid until they expire.
 
@@ -310,12 +311,16 @@ The other providers that give a name (`name` claim of Microsoft and OpenID Conne
 
 On first sign-in, an existing account with the same address receives the provider's identity, provided the provider has verified the address; otherwise the browser comes back with `error=email_not_verified`. An unknown address gives an account without a password, already confirmed, unless `SIGNUP_ENABLED=false`: the browser then comes back with `error=signup_disabled`. An unconfirmed account loses its password and its sessions, as with a magic link. Other errors come back as `error=access_denied` (refused at the provider) or `error=server_error` (details in the service's logs).
 
+## Readiness
+
+`GET /readyz` says whether the service can serve requests now, where `/healthz` only says that its process runs. It answers 200, or 503 when the database does not answer: `{"service":"auth","status":"unavailable","version":"v1.2.3","checks":{"database":"unavailable"}}`. The reason is in the service's log (`not ready`, then `ready again`), never in the answer. The service recovers by itself: restarting it would not help. The checks last 2 seconds at most, and nothing listens before the migrations are applied. In the image, `/auth healthcheck` asks for it and exits with 1 when the service is not ready. The SMTP server is not checked: emails wait for it in their queue.
+
 ## Configuration
 
 | Variable | Default | Role |
 | --- | --- | --- |
 | `DATABASE_URL` | required | Postgres; the service creates and migrates the `auth` schema at startup |
-| `GATEWAY_SECRET` | required | The service's own secret, which the gateway sends in `X-Baseveo-Gateway-Secret`; at least 32 bytes. Without it, every route except `/healthz` answers 401 |
+| `GATEWAY_SECRET` | required | The service's own secret, which the gateway sends in `X-Baseveo-Gateway-Secret`; at least 32 bytes. Without it, every route except `/healthz` and `/readyz` answers 401 |
 | `JWT_SIGNING_KEY` | required | Private key that signs access tokens; only this service holds it. `auth generate-signing-key` creates one |
 | `JWT_PUBLIC_KEYS` | empty | Other public keys still accepted, comma-separated, for example the old key during a rotation |
 | `JWT_ISSUER` | `baseveo-auth` | `iss` claim |
