@@ -28,11 +28,12 @@ import (
 	"github.com/baseveo/baseveo-auth/internal/password"
 	"github.com/baseveo/baseveo-auth/internal/postgres"
 	"github.com/baseveo/baseveo-go/gatewayauth"
+	"github.com/baseveo/baseveo-go/readiness"
 	"github.com/baseveo/baseveo-go/requestid"
 )
 
 // version is set at build time (-ldflags "-X main.version=v1.2.3") by the release image, and
-// reported by /healthz.
+// reported by /healthz and /readyz.
 var version = "dev"
 
 const (
@@ -86,6 +87,15 @@ func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "emails" {
 		if err := runEmails(os.Args[2:]); err != nil {
 			slog.Error("emails", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// "auth healthcheck" tells whether the service running in the same container is ready: the
+	// image holds no other program to ask it.
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		if err := readiness.Probe(context.Background(), config.Port(os.LookupEnv)); err != nil {
+			slog.Error("healthcheck", "error", err)
 			os.Exit(1)
 		}
 		return
@@ -198,6 +208,7 @@ func run() error {
 	// version.
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("auth", version))
+	router.Handle("GET "+readiness.Path, readiness.NewHandler("auth", version, slog.Default(), readiness.Check{Name: "database", Run: pool.Ping}))
 	api := http.NewServeMux()
 	account.NewHandler(service, accessTokens).Register(api)
 	api.Handle("GET /.well-known/jwks.json", accesstoken.JWKSHandler(accessTokens))

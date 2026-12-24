@@ -34,6 +34,6 @@ Baseveo's Go authentication service: sign-up, password sign-in, sessions, JWT. A
 - Table-driven unit tests with testify, Arrange-Act-Assert; injected clock and randomness (`Dependencies.Now`, `Dependencies.Random`). The fake store in `internal/account/fixtures_test.go` must keep the same semantics as the Postgres store.
 - A new migration is a new `NNNN_name.sql` file; never change a migration that has already shipped.
 - The migration runner comes from `github.com/baseveo/baseveo-go/migrate`, vendored in `vendor/`: after a new baseveo-go tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
-- Every route except `GET /healthz` registers on the `api` mux, wrapped by `gatewayauth` (baseveo-go): nothing else on the root mux, otherwise the route accepts identity headers from anyone.
+- Every route except `GET /healthz` and `GET /readyz` registers on the `api` mux, wrapped by `gatewayauth` (baseveo-go): nothing else on the root mux, otherwise the route accepts identity headers from anyone.
 - The same errors for an unknown email and a wrong password: do not reveal which accounts exist at sign-in.
 - A precise error reason (`reason`) only when it reveals nothing about other accounts: never for an address and a six-digit code (`ErrWrongCode`), nor for an unknown email and a wrong password (`invalid_credentials`). The one exception is `too_many_code_attempts`, which only a caller who already knows the address and sends codes for it can see.
