@@ -286,10 +286,10 @@ type UsersPage struct {
 	Total int
 }
 
-// UsedRefreshToken describes a refresh token that was just marked as used.
+// UsedRefreshToken describes a refresh token that is being exchanged for its successor.
 type UsedRefreshToken struct {
 	Session        Session
-	UserID         string
+	User           User
 	ExpiresAt      time.Time
 	SessionRevoked bool
 }
@@ -332,10 +332,15 @@ type Store interface {
 	// ErrReauthenticationNeeded and changes nothing.
 	UseReauthentication(ctx context.Context, userID, sessionID string, notBefore time.Time) error
 	SaveRefreshToken(ctx context.Context, token NewRefreshToken) error
-	// UseRefreshToken atomically marks the token as used, so two concurrent calls cannot both
-	// succeed. It returns ErrRefreshTokenNotFound for an unknown hash, and ErrRefreshTokenReused,
-	// together with the token's session, when the token was already used.
-	UseRefreshToken(ctx context.Context, hash []byte, usedAt time.Time) (UsedRefreshToken, error)
+	// UseRefreshToken exchanges the token for successor, in the same session, in one transaction:
+	// either the token is used and successor is stored, or neither. successor's CreatedAt is the
+	// time of use; its SessionID is ignored. issue runs before anything is written, while the
+	// session is locked against another exchange and against a sign-out; an error from it writes
+	// nothing and is returned as it is. issue must not call the store.
+	//
+	// UseRefreshToken returns ErrRefreshTokenNotFound for an unknown hash. For a token already
+	// used, it ends the session and returns ErrRefreshTokenReused, without calling issue.
+	UseRefreshToken(ctx context.Context, hash []byte, successor NewRefreshToken, issue func(UsedRefreshToken) error) error
 	// RevokeSession ends the session; revoking an already revoked session is not an error.
 	RevokeSession(ctx context.Context, sessionID string, revokedAt time.Time) error
 	// RevokeOtherSessions ends every session of the user except keptSessionID.

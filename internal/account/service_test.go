@@ -1,6 +1,7 @@
 package account_test
 
 import (
+	"errors"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/baseveo/baseveo-auth/internal/accesstoken"
 	"github.com/baseveo/baseveo-auth/internal/account"
 	"github.com/baseveo/baseveo-auth/internal/password"
 )
@@ -168,6 +170,37 @@ func TestReusingARefreshTokenRevokesTheWholeSession(t *testing.T) {
 
 	require.ErrorIs(t, reuseErr, account.ErrInvalidRefreshToken)
 	require.ErrorIs(t, latestErr, account.ErrInvalidRefreshToken)
+}
+
+// failingIssuer signs access tokens until failing is set.
+type failingIssuer struct {
+	account.AccessTokenIssuer
+	failing bool
+}
+
+func (issuer *failingIssuer) Issue(subject accesstoken.Subject) (accesstoken.Token, error) {
+	if issuer.failing {
+		return accesstoken.Token{}, errors.New("no signature")
+	}
+	return issuer.AccessTokenIssuer.Issue(subject)
+}
+
+func TestARefreshThatCannotSignAnAccessTokenKeepsTheRefreshToken(t *testing.T) {
+	var issuer *failingIssuer
+	fixture := newFixtureWith(t, emailOff, func(dependencies *account.Dependencies) {
+		issuer = &failingIssuer{AccessTokenIssuer: dependencies.AccessTokens}
+		dependencies.AccessTokens = issuer
+	})
+	signedUp, err := fixture.signUp(t, aliceEmail, alicePassword)
+	require.NoError(t, err)
+
+	issuer.failing = true
+	_, failedErr := fixture.service.Refresh(t.Context(), signedUp.RefreshToken)
+	issuer.failing = false
+	_, retryErr := fixture.service.Refresh(t.Context(), signedUp.RefreshToken)
+
+	require.Error(t, failedErr)
+	require.NoError(t, retryErr)
 }
 
 func TestRefreshRejectsAnExpiredRefreshToken(t *testing.T) {
