@@ -481,3 +481,46 @@ func TestACheckSucceedsAndLogsNoSecretWhenTheLastUseCannotBeWritten(t *testing.T
 	assert.NotContains(t, logs.String(), strings.TrimPrefix(credential, "bvs_"))
 	assert.NotContains(t, logs.String(), hex.EncodeToString(digest[:]))
 }
+
+type currentSessionBody struct {
+	User struct {
+		Email string `json:"email"`
+	} `json:"user"`
+	Session struct {
+		AAL string `json:"aal"`
+		AMR []struct {
+			Method string `json:"method"`
+		} `json:"amr"`
+	} `json:"session"`
+}
+
+func TestAnApplicationReadsHowItsUserSignedIn(t *testing.T) {
+	client := newApplicationClient(t, emailOff)
+	credential := client.signUpAlice()
+	elevated := client.session(client.verifyFactor(credential, client.enrolFactor(credential)))
+
+	before := client.request(http.MethodGet, "/session", "", credential)
+	after := client.request(http.MethodGet, "/session", "", elevated)
+
+	require.Equal(t, http.StatusOK, before.Code, before.Body.String())
+	assert.Equal(t, "no-store", before.Header().Get("Cache-Control"))
+	assert.NotContains(t, before.Body.String(), credential)
+	assert.Equal(t, account.AAL1, decode[currentSessionBody](t, before).Session.AAL)
+	require.Equal(t, http.StatusOK, after.Code, after.Body.String())
+	body := decode[currentSessionBody](t, after)
+	assert.Equal(t, "alice@example.com", body.User.Email)
+	assert.Equal(t, account.AAL2, body.Session.AAL)
+	assert.Len(t, body.Session.AMR, 2)
+}
+
+func TestOnlyAnApplicationWithASessionReadsIt(t *testing.T) {
+	client := newApplicationClient(t, emailOff)
+	browser := client.signUp()
+
+	withoutApplication := client.send(http.MethodGet, "/session", "", browser.AccessToken)
+	withoutSession := client.request(http.MethodGet, "/session", "", "")
+
+	assert.Equal(t, http.StatusBadRequest, withoutApplication.Code)
+	assert.Equal(t, "missing_application_key", decode[detailedError](t, withoutApplication).Reason)
+	requireInvalidSession(t, withoutSession, "unknown_session")
+}

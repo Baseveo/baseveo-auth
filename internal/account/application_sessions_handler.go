@@ -87,6 +87,47 @@ func (handler *Handler) checkSession(writer http.ResponseWriter, request *http.R
 	}
 }
 
+type currentSessionResponse struct {
+	User    userResponse  `json:"user"`
+	Session assuranceBody `json:"session"`
+}
+
+type assuranceBody struct {
+	AAL string               `json:"aal"`
+	AMR []accesstoken.Method `json:"amr"`
+}
+
+// currentSession tells the server of an application how its user signed in, which other clients
+// read in their access token. A page then knows whether to ask for a second factor.
+func (handler *Handler) currentSession(writer http.ResponseWriter, request *http.Request) {
+	if request.Header.Get(applicationHeader) == "" {
+		writeMissingApplicationKey(writer, "only the server of an application reads its session here: read the access token instead")
+		return
+	}
+	claims, authenticated := authenticateApplication(writer, request)
+	if !authenticated {
+		return
+	}
+	user, err := handler.service.CurrentUser(request.Context(), claims.Subject)
+	switch {
+	case errors.Is(err, ErrUserNotFound):
+		// Deleted since the gateway checked the session.
+		writeInvalidSession(writer, ErrUnknownSession)
+	case err != nil:
+		writeInternalError(writer, request, err)
+	default:
+		writeJSON(writer, http.StatusOK, currentSessionResponse{
+			User: newUserResponse(user), Session: assuranceBody{AAL: claims.AAL, AMR: claims.AMR},
+		})
+	}
+}
+
+func writeMissingApplicationKey(writer http.ResponseWriter, message string) {
+	httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+		Error: "invalid_request", Reason: "missing_application_key", Message: message,
+	})
+}
+
 type realtimeTokenResponse struct {
 	Token     string `json:"token"`
 	ExpiresAt string `json:"expires_at"`
@@ -95,10 +136,7 @@ type realtimeTokenResponse struct {
 // realtimeToken is for the server of an application: other clients present their access token.
 func (handler *Handler) realtimeToken(writer http.ResponseWriter, request *http.Request) {
 	if request.Header.Get(applicationHeader) == "" {
-		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
-			Error: "invalid_request", Reason: "missing_application_key",
-			Message: "only the server of an application asks for a realtime token: use the access token instead",
-		})
+		writeMissingApplicationKey(writer, "only the server of an application asks for a realtime token: use the access token instead")
 		return
 	}
 	claims, authenticated := authenticateApplication(writer, request)

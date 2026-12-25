@@ -42,6 +42,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `DELETE /admin/users/{id}/factors/{factor_id}` | `service_role` key | 204; for a user who lost their device |
 | `POST /admin/generate_link` | `service_role` key, `{"type", "email", "password", "new_email", "data", "redirect_to"}` | 200 and `{"action_link", "email_otp", "verification_type", "user"}`, without an email |
 | `POST /invite` | `service_role` key, `{"email", "data", "redirect_to"}` | 201 and the user; an invitation link is sent |
+| `GET /session` | the server of an application, with a session | 200 and `{"user", "session": {"aal", "amr"}}`: how the user signed in, which other clients read in their access token |
 | `POST /realtime-token` | the server of an application, with a session | 200 and `{"token", "expires_at"}`; see "Realtime" |
 | `POST /internal/sessions/resolve` | the gateway only, `{"credential"}` | 200 and `{"claims"}`; see "Sessions of server-rendered applications" |
 | `GET /.well-known/jwks.json` | | 200 and `{"keys"}`, the accepted public keys; public cache of 5 minutes |
