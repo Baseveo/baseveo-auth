@@ -150,7 +150,7 @@ The gateway's rate limit slows mass creation. No anonymous account is purged aut
 
 ## Sessions of server-rendered applications
 
-The server of an application can sign users in without giving their browser any token. The browser holds one opaque credential in an `HttpOnly` cookie, and the gateway has it checked here on every request. The rules shared by all services are in [ssr-sessions.md](https://github.com/baseveo/baseveo-docs/blob/main/ssr-sessions.md).
+The server of an application can sign users in without giving their browser any token. The browser holds one opaque credential in an `HttpOnly` cookie, and the gateway has it checked here on every request. The guide for applications is [Server rendering](https://baseveo.com/docs/guides/server-rendering/).
 
 The gateway names the application in the `X-Baseveo-Application` header, once it has checked the application's key. The routes then keep their inputs, with these differences:
 
