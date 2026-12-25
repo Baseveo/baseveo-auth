@@ -37,6 +37,10 @@ type Config struct {
 	JWTIssuer            string
 	AccessTokenLifetime  time.Duration
 	RefreshTokenLifetime time.Duration
+	// SSRSessionInactivity and SSRSessionLifetime limit the sessions of server-rendered
+	// applications.
+	SSRSessionInactivity time.Duration
+	SSRSessionLifetime   time.Duration
 	// SiteURL is the application page that email links and OAuth sign-ins lead to; nil when unset.
 	SiteURL *url.URL
 	// AdditionalRedirectURLs are other web origins, and mobile or desktop application addresses
@@ -169,6 +173,22 @@ func LoadFrom(lookup func(string) (string, bool), readFile func(string) ([]byte,
 		problems = append(problems, err)
 	}
 
+	ssrSessionInactivity, err := durationOr(lookup, "SSR_SESSION_INACTIVITY", account.DefaultApplicationSessionInactivity)
+	if err != nil {
+		problems = append(problems, err)
+	}
+	ssrSessionLifetime, err := durationOr(lookup, "SSR_SESSION_LIFETIME", account.DefaultApplicationSessionLifetime)
+	if err != nil {
+		problems = append(problems, err)
+	}
+	// Below twice the interval between two writes of the last use, an active session could end.
+	if minimum := 2 * account.SessionActivityInterval; ssrSessionInactivity > 0 && ssrSessionInactivity < minimum {
+		problems = append(problems, fmt.Errorf("SSR_SESSION_INACTIVITY must be at least %s", minimum))
+	}
+	if ssrSessionLifetime > 0 && ssrSessionInactivity > ssrSessionLifetime {
+		problems = append(problems, errors.New("SSR_SESSION_INACTIVITY must not be longer than SSR_SESSION_LIFETIME"))
+	}
+
 	email, emailProblems := loadEmail(lookup)
 	if email != nil {
 		email.QueueKey, err = encryption.DeriveKey(valueOr(lookup, "JWT_SIGNING_KEY", ""), emailQueueKeyInfo)
@@ -234,6 +254,8 @@ func LoadFrom(lookup func(string) (string, bool), readFile func(string) ([]byte,
 		JWTIssuer:                valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
 		AccessTokenLifetime:      accessTokenLifetime,
 		RefreshTokenLifetime:     refreshTokenLifetime,
+		SSRSessionInactivity:     ssrSessionInactivity,
+		SSRSessionLifetime:       ssrSessionLifetime,
 		SiteURL:                  siteURL,
 		AdditionalRedirectURLs:   additionalRedirectURLs,
 		Email:                    email,

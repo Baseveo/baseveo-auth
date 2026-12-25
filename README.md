@@ -42,6 +42,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `DELETE /admin/users/{id}/factors/{factor_id}` | `service_role` key | 204; for a user who lost their device |
 | `POST /admin/generate_link` | `service_role` key, `{"type", "email", "password", "new_email", "data", "redirect_to"}` | 200 and `{"action_link", "email_otp", "verification_type", "user"}`, without an email |
 | `POST /invite` | `service_role` key, `{"email", "data", "redirect_to"}` | 201 and the user; an invitation link is sent |
+| `POST /internal/sessions/resolve` | the gateway only, `{"credential"}` | 200 and `{"claims"}`; see "Sessions of server-rendered applications" |
 | `GET /.well-known/jwks.json` | | 200 and `{"keys"}`, the accepted public keys; public cache of 5 minutes |
 | `GET /healthz` | | 200 and `{"service":"auth","status":"ok","version"}`: the release tag, or `dev` for a local build; through the gateway, `GET /auth/v1/healthz` with an API key |
 | `GET /readyz` | | Whether the service can serve requests now: 200, or 503 when the database does not answer, see [Readiness](#readiness) |
@@ -145,6 +146,25 @@ To keep their data when signing up, the user sends `PUT /user` with `email`: a c
 
 The gateway's rate limit slows mass creation. No anonymous account is purged automatically: `GET /admin/users?anonymous=true` lists them to do it.
 
+## Sessions of server-rendered applications
+
+The server of an application can sign users in without giving their browser any token. The browser holds one opaque credential in an `HttpOnly` cookie, and the gateway has it checked here on every request. The rules shared by all services are in [ssr-sessions.md](https://github.com/baseveo/baseveo-docs/blob/main/ssr-sessions.md).
+
+The gateway names the application in the `X-Baseveo-Application` header, once it has checked the application's key. The routes then keep their inputs, with these differences:
+
+- a route that opens a session answers `{"user", "session": {"credential", "expires_at"}}` instead of tokens, `expires_at` being the end of the session in RFC 3339;
+- `grant_type=refresh_token` answers 400 `unsupported_grant_type`: there is nothing to refresh;
+- routes for a signed-in user take the caller from the session that the gateway checked, not from an access token. Their refusals are 401 `invalid_session`.
+
+The credential is `bvs_` followed by 256 random bits. Only its SHA-256 is stored. It never changes with time, only in two cases:
+
+- **A second factor or a recovery code** gives a new credential at `aal2`. The old one keeps working at its own level, without the fresh proof, until the new one is first used; so an answer lost on the way costs another code, not the session.
+- **A password change** answers with a new credential, and the old one stops at once. The new password, the end of the other sessions and the new credential are one transaction.
+
+A session ends after `SSR_SESSION_INACTIVITY` without a request, and after `SSR_SESSION_LIFETIME` in any case. Both limits are checked on every request. The last use is written at most every 5 minutes, so that a session can end up to 5 minutes before its full inactivity limit, never after. A sign-out, a ban or a deletion applies to every check that starts after it.
+
+`POST /internal/sessions/resolve` is that check. It needs `X-Baseveo-Internal: gateway`, which the gateway only adds to its own calls, and answers 404 `not_found` without it. The claims are those of an access token, with `credential_id` in addition, which names the credential and is not a secret. The check reads the database in one statement.
+
 ## Metadata in policies
 
 `user_metadata`, which the user writes, and `app_metadata`, which only `service_role` writes, are also claims of the access token. A change only shows up there when the session is refreshed. `app_metadata` contains `provider` (first sign-in method: `email`, `google`, `github`, `apple`, `microsoft`, the name of an OpenID Connect provider) and `providers` (all those used), maintained by the service. RLS policies read both through `baseveo.user_metadata()` and `baseveo.app_metadata()`. Only `app_metadata` is suitable for access decisions. They also read all claims through `baseveo.jwt()`, the session's level through `baseveo.aal()` and anonymity through `baseveo.is_anonymous()`: `USING (baseveo.aal() = 'aal2')` requires a second factor.
@@ -157,7 +177,7 @@ The service deletes the rows it no longer needs at startup, then every hour:
 
 - refresh tokens, email links and codes, OAuth states and codes, and second factor challenges that expired or were used more than 24 hours ago. Until then, a late request still gets its precise reason (`link_used`, `link_expired`, `refresh_token_reused`, `refresh_token_expired`); after, it gets `unknown_link` or `unknown_refresh_token`;
 - what became of each email, 24 hours after it was sent or given up, or after its link expired;
-- sessions revoked more than 24 hours ago, and sessions whose refresh tokens have all been deleted;
+- sessions revoked more than 24 hours ago, and sessions whose refresh tokens have all been deleted. Those of server-rendered applications have no refresh token: they are deleted 24 hours after their end, `SSR_SESSION_LIFETIME`;
 - accounts that never confirmed their address nor signed in, only when `UNCONFIRMED_USER_RETENTION` is set (for example `168h`, 7 days): created more than that long ago and without a link still valid, so that an address used for a sign-up its owner never confirmed, or for an invitation never accepted, becomes free again. By default the service keeps them, since deleting accounts is the operator's choice; `GET /admin/users` lists them. Anonymous and soft-deleted users stay. An account that a table of the application references without `ON DELETE CASCADE` is kept, with a warning in the logs.
 
 Each run logs how many rows it deleted. A failed run is logged and tried again an hour later.
@@ -175,6 +195,7 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 | `invalid_link` | `unknown_link` (unknown link or one replaced by a more recent email), `link_used`, `link_expired`, `invalid_code` (wrong, expired or exhausted code, or unknown address, without distinction) |
 | `weak_password` | `password_too_short` (fewer than `PASSWORD_MIN_LENGTH` characters, 15 by default), `password_too_long` (more than 256 bytes), `password_too_common` (in the embedded list of leaked passwords), `password_contains_email` (contains the address, or the part before `@` from 4 characters) |
 | `invalid_token` | `missing_token`, `invalid_token`, `token_expired` (refresh the session), `user_not_found` (account deleted since), `session_revoked` (session closed during a factor verification) |
+| `invalid_session` | status 401, for a server-rendered application only: `unknown_session` (no session, an unknown credential, or one of another application), `session_expired`, `session_revoked` (signed out, or user banned or deleted), `session_replaced` (the session has a newer credential) |
 | `not_found` | `unknown_route` |
 
 Password rules follow NIST SP 800-63B: length first, no composition rules. The minimum length is 15 characters by default, what NIST asks of a password that is the only factor; `PASSWORD_MIN_LENGTH` lowers it to 8 at least, NIST's minimum for a password used with a second factor, for applications that cannot impose 15 characters. The list of common passwords is embedded (`internal/password/common_passwords.txt.gz`, about 477,000 entries, decompressed on the first check): no password, nor any part of its hash, leaves the service. It comes from SecLists' "1 million" list (MIT license, see `common_passwords.LICENSE`), reduced to entries of 8 characters or more, in lowercase; the comparison ignores case.
@@ -328,6 +349,8 @@ On first sign-in, an existing account with the same address receives the provide
 | `JWT_ISSUER` | `baseveo-auth` | `iss` claim |
 | `ACCESS_TOKEN_LIFETIME` | `15m` | Access token lifetime |
 | `REFRESH_TOKEN_LIFETIME` | `720h` | Refresh token lifetime |
+| `SSR_SESSION_INACTIVITY` | `168h` | How long a session of a server-rendered application lasts without a request; at least `10m`, at most `SSR_SESSION_LIFETIME` |
+| `SSR_SESSION_LIFETIME` | `720h` | How long such a session lasts in any case. A change applies to new sessions |
 | `SMTP_HOST` | empty: emails disabled | SMTP server |
 | `SMTP_PORT` | `587` | `465` for TLS from the start of the connection; otherwise STARTTLS, which the server must offer (see `SMTP_REQUIRE_TLS`) |
 | `SMTP_REQUIRE_TLS` | `true` | `true` refuses to send to a server that does not offer STARTTLS on a port other than 465: the email waits and is tried again (see "Email delivery"), and the failure is logged with the reason `starttls_not_offered`. `false` sends in clear to such a server, only for a local test server such as Mailpit (see "Running"); the service logs a warning at startup when `SMTP_HOST` is then neither `localhost` nor a loopback address |

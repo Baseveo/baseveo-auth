@@ -165,6 +165,35 @@ func TestCleanDeletesEndedSessions(t *testing.T) {
 	assert.False(t, exists(t, pool, `SELECT FROM auth.refresh_tokens WHERE token_hash = 'of a revoked session'`))
 }
 
+func TestCleanKeepsTheSessionsOfApplicationsUntilTheyExpire(t *testing.T) {
+	store, pool := newStoreWithPool(t)
+	userID := insertUser(t, pool, "alice@example.com", now.Add(-60*24*time.Hour), true, true)
+	start := func(createdAt, expiresAt time.Time) string {
+		var id string
+		require.NoError(t, pool.QueryRow(t.Context(), `
+			WITH session AS (
+				INSERT INTO auth.sessions (user_id, created_at, application, last_used_at, expires_at)
+				VALUES ($1::uuid, $2, 'web', $2, $3) RETURNING id
+			)
+			INSERT INTO auth.session_credentials (credential_hash, session_id, aal, authentication_methods, created_at, first_used_at)
+			SELECT uuid_send(id), id, 'aal1', '[]', $2, $2 FROM session RETURNING session_id::text`,
+			userID, createdAt, expiresAt).Scan(&id))
+		return id
+	}
+	longExpired := start(now.Add(-40*24*time.Hour), now.Add(-10*24*time.Hour))
+	justExpired := start(now.Add(-30*24*time.Hour), now.Add(-time.Hour))
+	live := start(now.Add(-29*24*time.Hour), now.Add(24*time.Hour))
+
+	result, err := store.Clean(t.Context(), cleanupPolicy)
+
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), result.Sessions)
+	assert.False(t, exists(t, pool, `SELECT FROM auth.session_credentials WHERE session_id = $1::uuid`, longExpired))
+	for _, id := range []string{justExpired, live} {
+		assert.True(t, exists(t, pool, `SELECT FROM auth.session_credentials WHERE session_id = $1::uuid`, id), id)
+	}
+}
+
 func TestCleanDeletesOldAccountsThatWereNeverConfirmed(t *testing.T) {
 	store, pool := newStoreWithPool(t)
 	old := now.Add(-8 * 24 * time.Hour)

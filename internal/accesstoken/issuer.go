@@ -60,6 +60,9 @@ type Claims struct {
 	Email     string `json:"email"`
 	Role      string `json:"role"`
 	SessionID string `json:"session_id"`
+	// CredentialID names the credential of a server-rendered application's request. It is not a
+	// secret, and no token carries it.
+	CredentialID string `json:"credential_id,omitempty"`
 	// UserMetadata is written by the user, AppMetadata by service_role only.
 	UserMetadata map[string]json.RawMessage `json:"user_metadata"`
 	AppMetadata  map[string]json.RawMessage `json:"app_metadata"`
@@ -114,7 +117,17 @@ func (issuer *Issuer) Issue(subject Subject) (Token, error) {
 	issuedAt := issuer.now().Truncate(time.Second)
 	expiresAt := issuedAt.Add(issuer.lifetime)
 
-	claims := Claims{
+	value, err := basetoken.Sign(issuer.Claims(subject, issuedAt, expiresAt), issuer.key)
+	if err != nil {
+		return Token{}, err
+	}
+	return Token{Value: value, ExpiresAt: expiresAt}, nil
+}
+
+// Claims gives the claims of a token for subject. The gateway gets them as they are for a session
+// without tokens, so that policies read the same claims either way.
+func (issuer *Issuer) Claims(subject Subject, issuedAt, expiresAt time.Time) Claims {
+	return Claims{
 		Email:        subject.Email,
 		Role:         Role,
 		SessionID:    subject.SessionID,
@@ -131,12 +144,6 @@ func (issuer *Issuer) Issue(subject Subject) (Token, error) {
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 		},
 	}
-
-	value, err := basetoken.Sign(claims, issuer.key)
-	if err != nil {
-		return Token{}, err
-	}
-	return Token{Value: value, ExpiresAt: expiresAt}, nil
 }
 
 // Verify checks the token's algorithm, key, signatures, issuer, audience, expiry and subject,

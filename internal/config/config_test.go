@@ -63,6 +63,8 @@ func TestLoadAppliesDefaults(t *testing.T) {
 		JWTIssuer:                "baseveo-auth",
 		AccessTokenLifetime:      15 * time.Minute,
 		RefreshTokenLifetime:     30 * 24 * time.Hour,
+		SSRSessionInactivity:     7 * 24 * time.Hour,
+		SSRSessionLifetime:       30 * 24 * time.Hour,
 		SignUpEnabled:            true,
 		PasswordMinLength:        15,
 		SecureEmailChangeEnabled: true,
@@ -639,6 +641,33 @@ func TestLoadReportsUnusableEmailTemplates(t *testing.T) {
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), test.expectedProblem)
+		})
+	}
+}
+
+func TestLoadChecksTheLimitsOfApplicationSessions(t *testing.T) {
+	tests := []struct {
+		name, inactivity, lifetime, expectedProblem string
+	}{
+		{name: "both set", inactivity: "10m", lifetime: "10m"},
+		{name: "inactivity too short", inactivity: "9m", lifetime: "1h", expectedProblem: "SSR_SESSION_INACTIVITY must be at least 10m0s"},
+		{name: "inactivity longer than the lifetime", inactivity: "2h", lifetime: "1h", expectedProblem: "SSR_SESSION_INACTIVITY must not be longer than SSR_SESSION_LIFETIME"},
+		{name: "lifetime shorter than the default inactivity", lifetime: "24h", expectedProblem: "SSR_SESSION_INACTIVITY must not be longer than SSR_SESSION_LIFETIME"},
+		{name: "not a duration", inactivity: "7 days", expectedProblem: "SSR_SESSION_INACTIVITY"},
+		{name: "negative lifetime", lifetime: "-1h", expectedProblem: "SSR_SESSION_LIFETIME must be positive"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := config.Load(environment(map[string]string{
+				"DATABASE_URL": "postgres://x", "JWT_SIGNING_KEY": validSigningKey, "GATEWAY_SECRET": validGatewaySecret,
+				"SSR_SESSION_INACTIVITY": test.inactivity, "SSR_SESSION_LIFETIME": test.lifetime,
+			}))
+
+			if test.expectedProblem == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.expectedProblem)
 		})
 	}
 }

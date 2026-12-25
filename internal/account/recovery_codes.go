@@ -139,18 +139,7 @@ func (service *Service) VerifyRecoveryCode(ctx context.Context, caller Caller, c
 		return SignedIn{}, fmt.Errorf("use recovery code: %w", err)
 	}
 
-	session, err := service.dependencies.Store.ElevateSession(ctx, caller.SessionID, AuthenticationMethod{Method: MethodRecoveryCode, Timestamp: now})
-	if errors.Is(err, ErrSessionNotFound) {
-		return SignedIn{}, err
-	}
-	if err != nil {
-		return SignedIn{}, fmt.Errorf("elevate session: %w", err)
-	}
-	user, err := service.findActiveUser(ctx, caller.UserID)
-	if err != nil {
-		return SignedIn{}, err
-	}
-	return service.issueTokens(ctx, user, session, now)
+	return service.elevate(ctx, caller, AuthenticationMethod{Method: MethodRecoveryCode, Timestamp: now})
 }
 
 // recoveryCodeMessage binds a normalized code to its user, so that a digest copied to another

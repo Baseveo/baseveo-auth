@@ -75,7 +75,7 @@ func writeInsufficientAAL(writer http.ResponseWriter) {
 
 // writeFactorError answers the refusals shared by the factor routes. It reports false when err
 // is none of them.
-func writeFactorError(writer http.ResponseWriter, err error) bool {
+func writeFactorError(writer http.ResponseWriter, request *http.Request, err error) bool {
 	switch {
 	case errors.Is(err, ErrMFADisabled):
 		writeError(writer, http.StatusServiceUnavailable, "mfa_disabled", ErrMFADisabled.Error())
@@ -86,9 +86,11 @@ func writeFactorError(writer http.ResponseWriter, err error) bool {
 	case errors.Is(err, ErrFactorNotFound):
 		writeError(writer, http.StatusNotFound, "factor_not_found", ErrFactorNotFound.Error())
 	case errors.Is(err, ErrUserNotFound):
-		writeUnauthorized(writer, "user_not_found")
+		writeUnauthorized(writer, request, "user_not_found")
+	case errors.Is(err, ErrInvalidSession):
+		writeInvalidSession(writer, err)
 	case errors.Is(err, ErrSessionNotFound):
-		writeUnauthorized(writer, "session_revoked")
+		writeUnauthorized(writer, request, "session_revoked")
 	case errors.Is(err, ErrTooManyFactorAttempts):
 		writeTooManyFactorAttempts(writer, err)
 	default:
@@ -118,7 +120,7 @@ func (handler *Handler) enrol(writer http.ResponseWriter, request *http.Request)
 
 	enrolment, err := handler.service.Enrol(request.Context(), NewCaller(claims), EnrolRequest(body))
 	switch {
-	case writeFactorError(writer, err):
+	case writeFactorError(writer, request, err):
 	case errors.Is(err, ErrUnknownFactorType):
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
 			Error: "invalid_request", Reason: "unknown_factor_type", Message: ErrUnknownFactorType.Error(),
@@ -152,7 +154,7 @@ func (handler *Handler) challenge(writer http.ResponseWriter, request *http.Requ
 
 	challenge, err := handler.service.Challenge(request.Context(), NewCaller(claims), request.PathValue("id"))
 	switch {
-	case writeFactorError(writer, err):
+	case writeFactorError(writer, request, err):
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:
@@ -172,7 +174,7 @@ func (handler *Handler) verifyFactor(writer http.ResponseWriter, request *http.R
 
 	signedIn, err := handler.service.VerifyFactor(request.Context(), NewCaller(claims), request.PathValue("id"), body.ChallengeID, body.Code)
 	switch {
-	case writeFactorError(writer, err):
+	case writeFactorError(writer, request, err):
 	case errors.Is(err, ErrMFAVerificationFailed):
 		parameter := "code"
 		if reasonOf(err) != ErrWrongTOTPCode.Reason {
@@ -196,7 +198,7 @@ func (handler *Handler) unenrol(writer http.ResponseWriter, request *http.Reques
 
 	err := handler.service.Unenrol(request.Context(), NewCaller(claims), request.PathValue("id"))
 	switch {
-	case writeFactorError(writer, err):
+	case writeFactorError(writer, request, err):
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:
@@ -213,7 +215,7 @@ func (handler *Handler) signInAnonymously(writer http.ResponseWriter, request *h
 		return
 	}
 
-	signedIn, err := handler.service.SignInAnonymously(request.Context(), body.Data)
+	signedIn, err := handler.serviceFor(request).SignInAnonymously(request.Context(), body.Data)
 	var metadataError *MetadataError
 	switch {
 	case errors.Is(err, ErrAnonymousSignInDisabled):

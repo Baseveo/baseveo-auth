@@ -20,7 +20,8 @@ const (
 
 // cleanupStatements delete one batch of ended rows each: $1 is the policy's EndedBefore, $2 the
 // batch size. Sessions come after refresh tokens, since a session whose tokens have all expired
-// is over.
+// is over. The session of an application has no such token, and ends at its own expiry; one left
+// inactive is kept until then, which gives its holder the precise reason.
 var cleanupStatements = []struct {
 	name  string
 	query string
@@ -33,8 +34,10 @@ var cleanupStatements = []struct {
 		DELETE FROM auth.sessions WHERE id IN (
 			SELECT id FROM auth.sessions WHERE revoked_at < $1
 			UNION
+			SELECT id FROM auth.sessions WHERE expires_at < $1
+			UNION
 			SELECT id FROM auth.sessions AS session
-			WHERE session.created_at < $1 AND session.revoked_at IS NULL
+			WHERE session.created_at < $1 AND session.revoked_at IS NULL AND session.application IS NULL
 			  AND NOT EXISTS (SELECT FROM auth.refresh_tokens AS token WHERE token.session_id = session.id)
 			LIMIT $2
 		)`},

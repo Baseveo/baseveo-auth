@@ -16,7 +16,7 @@ Baseveo's Go authentication service: sign-up, password sign-in, sessions, JWT. A
 
 ## Structure
 
-- `internal/account`: use cases (`service.go`), email and password rules (`rules.go`), precise errors (`reasons.go`), HTTP API (`handler.go`, and `admin.go` for `/admin/users`, restricted to `service_role`), `Store` interface
+- `internal/account`: use cases (`service.go`), email and password rules (`rules.go`), precise errors (`reasons.go`), HTTP API (`handler.go`, and `admin.go` for `/admin/users`, restricted to `service_role`), sessions of server-rendered applications (`application_sessions.go` and its handler, contract in `ssr-sessions.md` of `baseveo-docs`), `Store` interface
 - `internal/emailtemplate`: subject and content of the emails, built-in templates in `defaults/`, replaced file by file by those of `EMAIL_TEMPLATES_DIR`; checked at startup
 - `internal/mail`: one SMTP attempt for a plain-text or text and HTML email; `DeliveryError` tells a transient, permanent or uncertain failure, and its text never quotes the server, which repeats addresses
 - `internal/mailqueue`: emails waiting in `auth.email_deliveries`: admission, bounded attempts, retries, shutdown; the SQL is in `internal/postgres/email_deliveries.go`. A request that may send an email calls `admitEmail` before it looks an account up
