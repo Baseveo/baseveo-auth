@@ -116,6 +116,9 @@ type User struct {
 	IsAnonymous bool
 	// Factors are the user's second factors, oldest first.
 	Factors []Factor
+	// SessionEpoch changes whenever sessions of the user are ended together. A sign-in passes it on
+	// in NewSession.
+	SessionEpoch int64
 }
 
 // hasVerifiedFactor reports whether the user can reach aal2.
@@ -161,9 +164,11 @@ type Session struct {
 
 // NewSession opens a session after a first authentication.
 type NewSession struct {
-	UserID    string
-	CreatedAt time.Time
-	Method    string
+	UserID string
+	// SessionEpoch is the user's when the sign-in read them.
+	SessionEpoch int64
+	CreatedAt    time.Time
+	Method       string
 	// ReauthenticatedAt, when not zero, records a fresh proof with the session, as a password
 	// recovery link gives: it lets the session change the password once.
 	ReauthenticatedAt time.Time
@@ -182,6 +187,9 @@ type StoredUser struct {
 	// EmailChangeConfirmedBy is CurrentAddress or NewAddress once one of the two addresses has
 	// confirmed a secure email change to NewEmail, and empty otherwise.
 	EmailChangeConfirmedBy string
+	// EndSessions is false when read. A change that sets it ends every session of the user in the
+	// same transaction, and refuses the sign-ins under way.
+	EndSessions bool
 }
 
 // NewUser holds what is needed to register a user. Email is already normalised.
@@ -305,8 +313,8 @@ type Store interface {
 	FindUserByID(ctx context.Context, id string) (User, error)
 	// UpdateUser reads the user, lets change modify it, and writes it back with updatedAt, all in
 	// one transaction, so that concurrent updates cannot undo each other. change may set Email,
-	// NewEmail, EmailChangeConfirmedBy, PasswordHash, EmailConfirmedAt, BannedUntil, DeletedAt and
-	// both metadata; an error from it writes nothing and is returned as it is. UpdateUser returns
+	// NewEmail, EmailChangeConfirmedBy, PasswordHash, EmailConfirmedAt, BannedUntil, DeletedAt,
+	// both metadata and EndSessions; an error from it writes nothing and is returned as it is. UpdateUser returns
 	// ErrUserNotFound, or ErrEmailTaken when the new email belongs to another user.
 	UpdateUser(ctx context.Context, id string, change func(*StoredUser) error, updatedAt time.Time) (User, error)
 	// RecordSignIn sets the user's last sign-in time, adds provider to the providers of
@@ -321,7 +329,9 @@ type Store interface {
 	// DeleteUser removes the user with their sessions and refresh tokens. It returns
 	// ErrUserNotFound when no user has this ID, including when the ID is not a valid one.
 	DeleteUser(ctx context.Context, id string) error
-	// StartSession opens a session at aal1 and returns it.
+	// StartSession opens a session at aal1 and returns it. Like StartApplicationSession, it opens
+	// none and returns ErrSessionRevoked when the user is gone or their sessions were ended together
+	// since the sign-in read them.
 	StartSession(ctx context.Context, session NewSession) (Session, error)
 	// ElevateSession raises the session to aal2, adds method to its methods and records it as
 	// the session's latest fresh proof. It returns ErrSessionNotFound for an unknown or revoked
@@ -364,20 +374,15 @@ type Store interface {
 	UseRefreshToken(ctx context.Context, hash []byte, successor NewRefreshToken, issue func(UsedRefreshToken) error) error
 	// RevokeSession ends the session; revoking an already revoked session is not an error.
 	RevokeSession(ctx context.Context, sessionID string, revokedAt time.Time) error
-	// RevokeOtherSessions ends every session of the user except keptSessionID.
+	// RevokeOtherSessions ends every session of the user except keptSessionID, and refuses the
+	// sign-ins under way, as RevokeAllSessions and ChangePassword do.
 	RevokeOtherSessions(ctx context.Context, userID, keptSessionID string, revokedAt time.Time) error
 	// RevokeAllSessions ends every session of the user.
 	RevokeAllSessions(ctx context.Context, userID string, revokedAt time.Time) error
-	// UpdatePassword replaces the user's password hash, or returns ErrUserNotFound. An empty
-	// hash removes the password.
-	UpdatePassword(ctx context.Context, userID, passwordHash string, updatedAt time.Time) error
 	// ReplacePasswordHash swaps currentHash for newHash, the same password hashed with newer
 	// parameters. It does nothing when the stored hash is no longer currentHash, so that a
 	// password changed meanwhile is never overwritten by the old one.
 	ReplacePasswordHash(ctx context.Context, userID, currentHash, newHash string) error
-	// ConfirmEmail records that the user proved access to their address. Confirming an already
-	// confirmed address keeps its first confirmation time.
-	ConfirmEmail(ctx context.Context, userID string, confirmedAt time.Time) error
 	// SaveOneTimeToken stores the token and makes the user's earlier unused tokens of the same
 	// purpose unusable. It saves nothing and returns ErrTooManyEmails when a token of that purpose
 	// was created for the user after throttleSince.

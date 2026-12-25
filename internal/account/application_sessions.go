@@ -110,6 +110,25 @@ func (service *Service) ForApplication(name string) *Service {
 	return &copied
 }
 
+// RealtimeTokenLifetime is how long the page of an application can present its realtime token.
+const RealtimeTokenLifetime = 5 * time.Minute
+
+// RealtimeToken gives the page of an application a token that only realtime accepts, since the
+// page connects to it without the application's server. claims are those CheckSession just gave.
+// The token names the credential of the request, which realtime checks again when it receives it and then every
+// few seconds.
+func (service *Service) RealtimeToken(claims accesstoken.Claims) (accesstoken.Token, error) {
+	expiresAt := service.dependencies.Now().Add(RealtimeTokenLifetime)
+	if claims.ExpiresAt != nil && claims.ExpiresAt.Before(expiresAt) {
+		expiresAt = claims.ExpiresAt.Time
+	}
+	token, err := service.dependencies.AccessTokens.IssueForRealtime(claims, expiresAt)
+	if err != nil {
+		return accesstoken.Token{}, fmt.Errorf("issue realtime token: %w", err)
+	}
+	return token, nil
+}
+
 // newCredential draws a credential and gives its hash.
 func (service *Service) newCredential() (string, []byte, error) {
 	secret, err := service.randomToken()
@@ -140,6 +159,9 @@ func (service *Service) startApplicationSession(ctx context.Context, user User, 
 	err = service.dependencies.Store.StartApplicationSession(ctx, NewApplicationSession{
 		NewSession: newSession, Application: service.application, ExpiresAt: expiresAt, CredentialHash: hash,
 	})
+	if errors.Is(err, ErrSessionRevoked) {
+		return SignedIn{}, err
+	}
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("start application session: %w", err)
 	}

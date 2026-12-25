@@ -114,6 +114,7 @@ func (service *Service) UpdateUserAsAdmin(ctx context.Context, id string, update
 				stored.BannedUntil = now.Add(*update.Ban)
 			}
 		}
+		stored.EndSessions = passwordHash != "" || (update.Ban != nil && *update.Ban > 0)
 		return nil
 	}, now)
 	if err != nil {
@@ -122,12 +123,6 @@ func (service *Service) UpdateUserAsAdmin(ctx context.Context, id string, update
 			return User{}, err
 		}
 		return User{}, fmt.Errorf("update user: %w", err)
-	}
-
-	if passwordHash != "" || (update.Ban != nil && *update.Ban > 0) {
-		if err := service.dependencies.Store.RevokeAllSessions(ctx, id, now); err != nil {
-			return User{}, fmt.Errorf("revoke sessions: %w", err)
-		}
 	}
 	return updated, nil
 }
@@ -148,6 +143,7 @@ func (service *Service) DeleteUser(ctx context.Context, id string, soft bool) er
 
 	now := service.dependencies.Now()
 	_, err := service.dependencies.Store.UpdateUser(ctx, id, func(stored *StoredUser) error {
+		stored.EndSessions = true
 		if !stored.DeletedAt.IsZero() {
 			return nil
 		}
@@ -159,9 +155,6 @@ func (service *Service) DeleteUser(ctx context.Context, id string, soft bool) er
 	}, now)
 	if err != nil {
 		return fmt.Errorf("delete user softly: %w", err)
-	}
-	if err := service.dependencies.Store.RevokeAllSessions(ctx, id, now); err != nil {
-		return fmt.Errorf("revoke sessions: %w", err)
 	}
 	if err := service.dependencies.Store.DeleteIdentities(ctx, id); err != nil {
 		return fmt.Errorf("delete identities: %w", err)

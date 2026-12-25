@@ -224,6 +224,7 @@ func (handler *Handler) signInAnonymously(writer http.ResponseWriter, request *h
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
 			Error: "invalid_request", Reason: metadataError.Reason, Message: metadataError.Message, Parameter: metadataError.Field,
 		})
+	case writeSessionRevoked(writer, err):
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:

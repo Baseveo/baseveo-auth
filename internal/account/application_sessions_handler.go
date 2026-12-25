@@ -3,6 +3,7 @@ package account
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -76,10 +77,50 @@ func (handler *Handler) checkSession(writer http.ResponseWriter, request *http.R
 	case errors.Is(err, ErrInvalidSession):
 		writeInvalidSession(writer, err)
 	case err != nil:
-		writeInternalError(writer, request, err)
+		// Temporary, unlike a refusal: the browser must keep its cookie.
+		slog.ErrorContext(request.Context(), "check session", "error", err)
+		httperror.Write(writer, http.StatusServiceUnavailable, httperror.Response{
+			Error: "session_check_unavailable", Message: "the session cannot be checked for now: try again",
+		})
 	default:
 		writeJSON(writer, http.StatusOK, checkSessionResponse{Claims: claims})
 	}
+}
+
+type realtimeTokenResponse struct {
+	Token     string `json:"token"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+// realtimeToken is for the server of an application: other clients present their access token.
+func (handler *Handler) realtimeToken(writer http.ResponseWriter, request *http.Request) {
+	if request.Header.Get(applicationHeader) == "" {
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+			Error: "invalid_request", Reason: "missing_application_key",
+			Message: "only the server of an application asks for a realtime token: use the access token instead",
+		})
+		return
+	}
+	claims, authenticated := authenticateApplication(writer, request)
+	if !authenticated {
+		return
+	}
+	token, err := handler.service.RealtimeToken(claims)
+	if err != nil {
+		writeInternalError(writer, request, err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, realtimeTokenResponse{Token: token.Value, ExpiresAt: token.ExpiresAt.UTC().Format(time.RFC3339)})
+}
+
+// writeSessionRevoked answers a sign-in whose user had their sessions ended meanwhile. It reports
+// whether err was that.
+func writeSessionRevoked(writer http.ResponseWriter, err error) bool {
+	if !errors.Is(err, ErrSessionRevoked) {
+		return false
+	}
+	httperror.Write(writer, http.StatusBadRequest, httperror.Response{Error: "invalid_grant", Reason: ErrSessionRevoked.Reason, Message: ErrSessionRevoked.Message})
+	return true
 }
 
 // authenticateApplication reads the caller that CheckSession described to the gateway.

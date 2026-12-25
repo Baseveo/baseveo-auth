@@ -42,6 +42,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `DELETE /admin/users/{id}/factors/{factor_id}` | `service_role` key | 204; for a user who lost their device |
 | `POST /admin/generate_link` | `service_role` key, `{"type", "email", "password", "new_email", "data", "redirect_to"}` | 200 and `{"action_link", "email_otp", "verification_type", "user"}`, without an email |
 | `POST /invite` | `service_role` key, `{"email", "data", "redirect_to"}` | 201 and the user; an invitation link is sent |
+| `POST /realtime-token` | the server of an application, with a session | 200 and `{"token", "expires_at"}`; see "Realtime" |
 | `POST /internal/sessions/resolve` | the gateway only, `{"credential"}` | 200 and `{"claims"}`; see "Sessions of server-rendered applications" |
 | `GET /.well-known/jwks.json` | | 200 and `{"keys"}`, the accepted public keys; public cache of 5 minutes |
 | `GET /healthz` | | 200 and `{"service":"auth","status":"ok","version"}`: the release tag, or `dev` for a local build; through the gateway, `GET /auth/v1/healthz` with an API key |
@@ -163,7 +164,23 @@ The credential is `bvs_` followed by 256 random bits. Only its SHA-256 is stored
 
 A session ends after `SSR_SESSION_INACTIVITY` without a request, and after `SSR_SESSION_LIFETIME` in any case. Both limits are checked on every request. The last use is written at most every 5 minutes, so that a session can end up to 5 minutes before its full inactivity limit, never after. A sign-out, a ban or a deletion applies to every check that starts after it.
 
-`POST /internal/sessions/resolve` is that check. It needs `X-Baseveo-Internal: gateway`, which the gateway only adds to its own calls, and answers 404 `not_found` without it. The claims are those of an access token, with `credential_id` in addition, which names the credential and is not a secret. The check reads the database in one statement.
+`POST /internal/sessions/resolve` is that check. It needs `X-Baseveo-Internal: gateway`, which the gateway only adds to its own calls, and answers 404 `not_found` without it. The claims are those of an access token, with `credential_id` in addition, which names the credential and is not a secret. The check reads the database in one statement. When it cannot, it answers 503 `session_check_unavailable`, which says nothing about the session: the browser keeps its cookie.
+
+### Realtime
+
+The page connects to realtime itself. The application's server gives it the token of `POST /realtime-token`: an access token of 5 minutes at most, with the audience `baseveo-realtime`, that every other service refuses. It names the credential of the request in `credential_id`.
+
+`auth.open_credentials(uuid[])` returns which of these credentials are still accepted, so that realtime closes the connections of the others: signed out, banned, deleted, expired, or replaced by a password change or a second factor. The inactivity limit is not part of it, since asking for a token is a use of the session. Only `baseveo_realtime`, the login of realtime in `baseveo-infra`, may run it, and it has no other right in the `auth` schema than to name it. That login acts as `baseveo_platform` by default: realtime calls the function after `SET ROLE NONE`. A database where the role is created after auth's migrations needs `GRANT USAGE ON SCHEMA auth` and `GRANT EXECUTE ON FUNCTION auth.open_credentials(uuid[])` to it.
+
+## Revocation
+
+A sign-out, a ban, a deletion and a password change are written to PostgreSQL before they are answered.
+
+- **Sessions of server-rendered applications**: every check that starts afterwards refuses them. A request already checked finishes.
+- **Sessions with tokens**: the refresh token stops at once, and an access token already issued lasts until it expires (`ACCESS_TOKEN_LIFETIME`).
+- **Sign-ins under way**: a change that ends several sessions of a user (password, ban, deletion, sign-out of `others` or `global`) also refuses the sign-ins that had read the user before it, with 400 `invalid_grant`, reason `session_revoked`. Otherwise someone signing in with the old password at that moment would keep a session.
+
+An account change by `service_role` and the end of the sessions are one transaction.
 
 ## Metadata in policies
 
@@ -188,10 +205,10 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 
 | `error` | `reason` |
 | --- | --- |
-| `invalid_request` | `invalid_json`, `unknown_field`, `invalid_field_type`, `body_too_large` (status 413, over 1 MiB), `unknown_link_type`, `invalid_field_combination`, `invalid_code_challenge`, `invalid_integer`, `empty_update`, `metadata_too_large`, `reserved_metadata_key`, `unknown_scope`, `invalid_duration`, `invalid_boolean`, `unknown_factor_type`, `friendly_name_too_long` |
+| `invalid_request` | `invalid_json`, `unknown_field`, `invalid_field_type`, `body_too_large` (status 413, over 1 MiB), `unknown_link_type`, `invalid_field_combination`, `invalid_code_challenge`, `invalid_integer`, `empty_update`, `metadata_too_large`, `reserved_metadata_key`, `unknown_scope`, `invalid_duration`, `invalid_boolean`, `unknown_factor_type`, `friendly_name_too_long`, `missing_application_key` |
 | `mfa_verification_failed` | `unknown_challenge` (unknown challenge, or one from another factor or another session), `challenge_expired`, `challenge_used`, `too_many_attempts`, `invalid_code` (wrong code or one already accepted, TOTP or recovery code) |
 | `rate_limited` | `email_sent_recently`, `too_many_code_attempts` (see "Emails"), `too_many_factor_attempts` (see "Second factor"), `too_many_sign_in_attempts` (below); status 429, with `Retry-After` |
-| `invalid_grant` | `invalid_credentials` (unknown email or wrong password, without distinction), `unknown_refresh_token`, `refresh_token_expired`, `refresh_token_reused` (the session is then closed), `session_revoked`, `invalid_auth_code`, `code_verifier_mismatch`, `user_not_found` (account deleted between the OAuth code and its exchange) |
+| `invalid_grant` | `invalid_credentials` (unknown email or wrong password, without distinction), `unknown_refresh_token`, `refresh_token_expired`, `refresh_token_reused` (the session is then closed), `session_revoked` (also for a sign-in under way, see "Revocation"), `invalid_auth_code`, `code_verifier_mismatch`, `user_not_found` (account deleted between the OAuth code and its exchange) |
 | `invalid_link` | `unknown_link` (unknown link or one replaced by a more recent email), `link_used`, `link_expired`, `invalid_code` (wrong, expired or exhausted code, or unknown address, without distinction) |
 | `weak_password` | `password_too_short` (fewer than `PASSWORD_MIN_LENGTH` characters, 15 by default), `password_too_long` (more than 256 bytes), `password_too_common` (in the embedded list of leaked passwords), `password_contains_email` (contains the address, or the part before `@` from 4 characters) |
 | `invalid_token` | `missing_token`, `invalid_token`, `token_expired` (refresh the session), `user_not_found` (account deleted since), `session_revoked` (session closed during a factor verification) |
@@ -200,7 +217,7 @@ Error format: `{"error", "message"}`, plus optional fields that only appear when
 
 Password rules follow NIST SP 800-63B: length first, no composition rules. The minimum length is 15 characters by default, what NIST asks of a password that is the only factor; `PASSWORD_MIN_LENGTH` lowers it to 8 at least, NIST's minimum for a password used with a second factor, for applications that cannot impose 15 characters. The list of common passwords is embedded (`internal/password/common_passwords.txt.gz`, about 477,000 entries, decompressed on the first check): no password, nor any part of its hash, leaves the service. It comes from SecLists' "1 million" list (MIT license, see `common_passwords.LICENSE`), reduced to entries of 8 characters or more, in lowercase; the comparison ignores case.
 
-Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `reauthentication_needed` (401), `reauthentication_not_valid`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `email_queue_full` (503, with `Retry-After`, see "Email delivery"), `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `signup_disabled` (403, from `POST /signup` with `SIGNUP_ENABLED=false`), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `no_verified_factor` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `forbidden`, `user_not_found` and `internal_error`.
+Other values of `error`, without `reason`: `invalid_email`, `email_taken`, `reauthentication_needed` (401), `reauthentication_not_valid`, `unsupported_grant_type`, `unsupported_provider`, `invalid_redirect`, `invalid_state`, `email_not_confirmed`, `email_disabled`, `email_queue_full` (503, with `Retry-After`, see "Email delivery"), `links_disabled`, `user_banned` (status 403), `mfa_disabled` (503), `insufficient_aal` (403), `anonymous_user`, `anonymous_sign_in_disabled` (403), `signup_disabled` (403, from `POST /signup` with `SIGNUP_ENABLED=false`), `factor_not_found` (404), `factor_name_taken` (409), `too_many_factors` (422), `no_verified_factor` (422), `method_not_allowed` (with the `Allow` header), `missing_identity`, `session_check_unavailable` (503), `forbidden`, `user_not_found` and `internal_error`.
 
 A reason is only precise if it reveals nothing about other accounts: a link, a refresh token or an authorization code are random secrets that only their holder can present, whereas an address and a six-digit code can be guessed. The one exception is `too_many_code_attempts`: it tells that someone has been guessing codes, but only to a caller who already knows the address and sends codes for it.
 

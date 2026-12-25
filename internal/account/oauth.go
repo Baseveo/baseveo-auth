@@ -247,7 +247,8 @@ func (service *Service) userForIdentity(ctx context.Context, providerName string
 	default:
 		user = storedUser.User
 	}
-	if err := service.claimAddress(ctx, user, true, now); err != nil {
+	user, err = service.claimAddress(ctx, user, true, now)
+	if err != nil {
 		return User{}, err
 	}
 

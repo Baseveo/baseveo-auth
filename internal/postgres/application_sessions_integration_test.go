@@ -24,8 +24,10 @@ func credentialHash(value string) []byte {
 // startApplicationSession opens a session of the user whose first credential is named name.
 func startApplicationSession(t *testing.T, store *postgres.Store, userID, name string) account.CheckedCredential {
 	t.Helper()
+	user, err := store.FindUserByID(t.Context(), userID)
+	require.NoError(t, err)
 	require.NoError(t, store.StartApplicationSession(t.Context(), account.NewApplicationSession{
-		NewSession:  account.NewSession{UserID: userID, CreatedAt: now, Method: account.MethodPassword},
+		NewSession:  account.NewSession{UserID: userID, SessionEpoch: user.SessionEpoch, CreatedAt: now, Method: account.MethodPassword},
 		Application: "web", ExpiresAt: now.Add(24 * time.Hour), CredentialHash: credentialHash(name),
 	}))
 	return findCredential(t, store, name)

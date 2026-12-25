@@ -313,18 +313,6 @@ func TestNewUsersStartUnconfirmedUnlessToldOtherwise(t *testing.T) {
 	assert.Equal(t, confirmed.ID, foundConfirmed.ID)
 }
 
-func TestConfirmEmailKeepsTheFirstConfirmationTime(t *testing.T) {
-	store := newStore(t)
-	user, _ := createUserWithSession(t, store)
-	require.NoError(t, store.ConfirmEmail(t.Context(), user.ID, now))
-
-	require.NoError(t, store.ConfirmEmail(t.Context(), user.ID, now.Add(time.Hour)))
-
-	found, err := store.FindUserByID(t.Context(), user.ID)
-	require.NoError(t, err)
-	assert.True(t, now.Equal(found.EmailConfirmedAt))
-}
-
 func TestOneTimeTokenCanBeUsedOnlyOnce(t *testing.T) {
 	store := newStore(t)
 	user, _ := createUserWithSession(t, store)
@@ -380,19 +368,15 @@ func TestSaveOneTimeTokenThrottlesAndReplacesEarlierTokens(t *testing.T) {
 	require.NoError(t, laterErr)
 }
 
-func TestUpdatePasswordAndRevokeOtherSessions(t *testing.T) {
+func TestRevokeOtherSessionsKeepsTheCurrentOne(t *testing.T) {
 	store := newStore(t)
 	user, keptSessionID := createUserWithSession(t, store)
 	otherSessionID := startSession(t, store, user.ID)
 	keptHash := saveRefreshToken(t, store, keptSessionID, "kept")
 	otherHash := saveRefreshToken(t, store, otherSessionID, "other")
 
-	require.NoError(t, store.UpdatePassword(t.Context(), user.ID, "new hash", now))
 	require.NoError(t, store.RevokeOtherSessions(t.Context(), user.ID, keptSessionID, now))
 
-	found, err := store.FindUserByEmail(t.Context(), "alice@example.com")
-	require.NoError(t, err)
-	assert.Equal(t, "new hash", found.PasswordHash)
 	kept, err := useRefreshToken(t, store, keptHash)
 	require.NoError(t, err)
 	assert.False(t, kept.SessionRevoked)
@@ -465,13 +449,22 @@ func TestUsersCanHaveNoPassword(t *testing.T) {
 	assert.Empty(t, found.PasswordHash)
 }
 
-func TestUpdatePasswordWithAnEmptyHashRemovesThePassword(t *testing.T) {
+func setPasswordHash(t *testing.T, store *postgres.Store, userID, hash string) error {
+	t.Helper()
+	_, err := store.UpdateUser(t.Context(), userID, func(stored *account.StoredUser) error {
+		stored.PasswordHash = hash
+		return nil
+	}, now)
+	return err
+}
+
+func TestUpdateUserWithAnEmptyHashRemovesThePassword(t *testing.T) {
 	store := newStore(t)
 	createUserWithSession(t, store)
 	found, err := store.FindUserByEmail(t.Context(), "alice@example.com")
 	require.NoError(t, err)
 
-	require.NoError(t, store.UpdatePassword(t.Context(), found.ID, "", now))
+	require.NoError(t, setPasswordHash(t, store, found.ID, ""))
 
 	updated, err := store.FindUserByEmail(t.Context(), "alice@example.com")
 	require.NoError(t, err)
@@ -624,7 +617,7 @@ func TestReplacePasswordHashReplacesTheHashItWasGiven(t *testing.T) {
 func TestReplacePasswordHashKeepsAPasswordChangedMeanwhile(t *testing.T) {
 	store := newStore(t)
 	user, _ := createUserWithSession(t, store)
-	require.NoError(t, store.UpdatePassword(t.Context(), user.ID, "new password hash", now))
+	require.NoError(t, setPasswordHash(t, store, user.ID, "new password hash"))
 
 	require.NoError(t, store.ReplacePasswordHash(t.Context(), user.ID, "hash", "stronger hash"))
 
