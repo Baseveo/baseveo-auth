@@ -32,6 +32,7 @@ type AccessTokenIssuer interface {
 	Issue(subject accesstoken.Subject) (accesstoken.Token, error)
 	// IssueForRealtime signs claims, already checked, for the realtime service only.
 	IssueForRealtime(claims accesstoken.Claims, expiresAt time.Time) (accesstoken.Token, error)
+	IssueForFunction(claims accesstoken.Claims, expiresAt time.Time) (accesstoken.Token, error)
 	// Claims gives the claims that a token would carry, without a signature.
 	Claims(subject accesstoken.Subject, issuedAt, expiresAt time.Time) accesstoken.Claims
 }

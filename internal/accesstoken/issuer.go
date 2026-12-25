@@ -129,8 +129,19 @@ func (issuer *Issuer) Issue(subject Subject) (Token, error) {
 
 // IssueForRealtime signs claims, those of a checked session, for realtime only.
 func (issuer *Issuer) IssueForRealtime(claims Claims, expiresAt time.Time) (Token, error) {
-	expiresAt = expiresAt.Truncate(time.Second)
 	claims.Audience = jwt.ClaimStrings{RealtimeAudience}
+	return issuer.issueUntil(claims, expiresAt)
+}
+
+// IssueForFunction signs claims, those of a checked session, as an access token. It names no
+// credential: it is not the session, and nothing takes it for one.
+func (issuer *Issuer) IssueForFunction(claims Claims, expiresAt time.Time) (Token, error) {
+	claims.CredentialID = ""
+	return issuer.issueUntil(claims, expiresAt)
+}
+
+func (issuer *Issuer) issueUntil(claims Claims, expiresAt time.Time) (Token, error) {
+	expiresAt = expiresAt.Truncate(time.Second)
 	claims.IssuedAt = jwt.NewNumericDate(issuer.now().Truncate(time.Second))
 	claims.ExpiresAt = jwt.NewNumericDate(expiresAt)
 	value, err := basetoken.Sign(claims, issuer.key)

@@ -118,15 +118,35 @@ const RealtimeTokenLifetime = 5 * time.Minute
 // The token names the credential of the request, which realtime checks again when it receives it and then every
 // few seconds.
 func (service *Service) RealtimeToken(claims accesstoken.Claims) (accesstoken.Token, error) {
-	expiresAt := service.dependencies.Now().Add(RealtimeTokenLifetime)
-	if claims.ExpiresAt != nil && claims.ExpiresAt.Before(expiresAt) {
-		expiresAt = claims.ExpiresAt.Time
-	}
-	token, err := service.dependencies.AccessTokens.IssueForRealtime(claims, expiresAt)
+	token, err := service.dependencies.AccessTokens.IssueForRealtime(claims, service.endOfToken(claims, RealtimeTokenLifetime))
 	if err != nil {
 		return accesstoken.Token{}, fmt.Errorf("issue realtime token: %w", err)
 	}
 	return token, nil
+}
+
+// FunctionTokenLifetime is how long an edge function can act for the user of an application. A
+// function answers in 150 seconds at most.
+const FunctionTokenLifetime = 5 * time.Minute
+
+// FunctionToken gives the gateway an access token for the edge function that a session calls, so
+// that the function acts as the user and never sees the session. claims are those CheckSession
+// just gave.
+func (service *Service) FunctionToken(claims accesstoken.Claims) (accesstoken.Token, error) {
+	token, err := service.dependencies.AccessTokens.IssueForFunction(claims, service.endOfToken(claims, FunctionTokenLifetime))
+	if err != nil {
+		return accesstoken.Token{}, fmt.Errorf("issue function token: %w", err)
+	}
+	return token, nil
+}
+
+// endOfToken is the end of a token issued now for a session: never after the session's own.
+func (service *Service) endOfToken(claims accesstoken.Claims, lifetime time.Duration) time.Time {
+	expiresAt := service.dependencies.Now().Add(lifetime)
+	if claims.ExpiresAt != nil && claims.ExpiresAt.Before(expiresAt) {
+		return claims.ExpiresAt.Time
+	}
+	return expiresAt
 }
 
 // newCredential draws a credential and gives its hash.

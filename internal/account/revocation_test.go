@@ -276,6 +276,60 @@ func TestARealtimeTokenNeverOutlivesItsSession(t *testing.T) {
 	assert.True(t, end.Equal(client.realtimeToken(credential).ExpiresAt))
 }
 
+// functionToken asks for the token of an edge function, as the gateway does.
+func (client applicationClient) functionToken(credential string) string {
+	client.t.Helper()
+	request := httptest.NewRequestWithContext(client.t.Context(), http.MethodPost, "/internal/sessions/resolve",
+		strings.NewReader(`{"credential":"`+credential+`","access_token":true}`))
+	request.Header.Set("X-Baseveo-Internal", "gateway")
+	request.Header.Set("X-Baseveo-Application", client.name)
+	recorder := httptest.NewRecorder()
+	client.router.ServeHTTP(recorder, request)
+	require.Equal(client.t, http.StatusOK, recorder.Code, recorder.Body.String())
+	return decode[struct {
+		AccessToken string `json:"access_token"`
+	}](client.t, recorder).AccessToken
+}
+
+func TestAFunctionActsAsTheUserForFiveMinutesWithoutTheSession(t *testing.T) {
+	client := newApplicationClient(t, emailOff)
+	credential := client.signUpAlice()
+
+	token := client.functionToken(credential)
+
+	claims, err := client.fixture.accessTokens.Verify(token)
+	require.NoError(t, err)
+	assert.Empty(t, claims.CredentialID)
+	assert.Equal(t, accesstoken.Role, claims.Role)
+	assert.True(t, client.clock.Now().Add(5*time.Minute).Equal(claims.ExpiresAt.Time))
+	assert.NotContains(t, token, credential)
+	assert.Equal(t, http.StatusOK, client.send(http.MethodGet, "/user", "", token).Code)
+	client.clock.Advance(5*time.Minute + time.Second)
+	assert.Equal(t, http.StatusUnauthorized, client.send(http.MethodGet, "/user", "", token).Code)
+}
+
+func TestASessionCheckGivesNoTokenUnlessAsked(t *testing.T) {
+	client := newApplicationClient(t, emailOff)
+
+	assert.NotContains(t, client.check(client.signUpAlice()).Body.String(), "access_token")
+}
+
+func TestTheTokenOfAFunctionNeverOutlivesTheSession(t *testing.T) {
+	client := newApplicationClient(t, emailOff)
+	credential := client.signUpAlice()
+	end := client.clock.Now().Add(30 * 24 * time.Hour)
+	for range 29 {
+		client.clock.Advance(24 * time.Hour)
+		client.requireOpen(credential, account.AAL1)
+	}
+	client.clock.Advance(24*time.Hour - time.Minute)
+
+	claims, err := client.fixture.accessTokens.Verify(client.functionToken(credential))
+
+	require.NoError(t, err)
+	assert.True(t, end.Equal(claims.ExpiresAt.Time))
+}
+
 func TestOnlyAnApplicationWithASessionGetsARealtimeToken(t *testing.T) {
 	client := newApplicationClient(t, emailOff)
 	browser := client.signUp()

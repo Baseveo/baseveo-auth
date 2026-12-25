@@ -24,10 +24,13 @@ const (
 
 type checkSessionRequest struct {
 	Credential string `json:"credential"`
+	// AccessToken asks for a token too, for a call that goes to an edge function.
+	AccessToken bool `json:"access_token"`
 }
 
 type checkSessionResponse struct {
-	Claims accesstoken.Claims `json:"claims"`
+	Claims      accesstoken.Claims `json:"claims"`
+	AccessToken string             `json:"access_token,omitempty"`
 }
 
 type applicationSessionBody struct {
@@ -73,6 +76,10 @@ func (handler *Handler) checkSession(writer http.ResponseWriter, request *http.R
 	}
 
 	claims, err := handler.service.CheckSession(request.Context(), request.Header.Get(applicationHeader), body.Credential)
+	var token accesstoken.Token
+	if err == nil && body.AccessToken {
+		token, err = handler.service.FunctionToken(claims)
+	}
 	switch {
 	case errors.Is(err, ErrInvalidSession):
 		writeInvalidSession(writer, err)
@@ -83,7 +90,7 @@ func (handler *Handler) checkSession(writer http.ResponseWriter, request *http.R
 			Error: "session_check_unavailable", Message: "the session cannot be checked for now: try again",
 		})
 	default:
-		writeJSON(writer, http.StatusOK, checkSessionResponse{Claims: claims})
+		writeJSON(writer, http.StatusOK, checkSessionResponse{Claims: claims, AccessToken: token.Value})
 	}
 }
 
