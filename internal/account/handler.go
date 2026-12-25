@@ -62,6 +62,7 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("GET /settings", handler.settings)
 	router.HandleFunc("POST /anonymous", handler.signInAnonymously)
 	handler.registerFactors(router)
+	router.HandleFunc("GET /session", handler.currentSession)
 	router.HandleFunc("POST /realtime-token", handler.realtimeToken)
 	// For the gateway only, see checkSession.
 	router.HandleFunc("POST /internal/sessions/resolve", handler.checkSession)
