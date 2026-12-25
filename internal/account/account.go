@@ -331,6 +331,27 @@ type Store interface {
 	// was made at notBefore or later, so that a proof covers one change. Otherwise it gives
 	// ErrReauthenticationNeeded and changes nothing.
 	UseReauthentication(ctx context.Context, userID, sessionID string, notBefore time.Time) error
+	// StartApplicationSession opens a session at aal1 with its first credential, in use at once.
+	StartApplicationSession(ctx context.Context, session NewApplicationSession) error
+	// FindCredential reads a credential with its session and user at a single moment, whatever
+	// their state. It returns ErrUnknownSession for an unknown hash.
+	FindCredential(ctx context.Context, hash []byte) (CheckedCredential, error)
+	// ActivateCredential puts a waiting credential in use and replaces the others of its session;
+	// one already in use stays so. Like ElevateCredential and ChangePassword, it returns
+	// ErrApplicationSessionEnded or ErrCredentialReplaced and changes nothing once the session has
+	// ended or the credential was replaced.
+	ActivateCredential(ctx context.Context, credentialID string, at time.Time) error
+	// RecordSessionUse sets the session's last use to at, unless it is later than notAfter.
+	RecordSessionUse(ctx context.Context, sessionID string, at, notAfter time.Time) error
+	// ElevateCredential adds an aal2 credential, waiting for its first use, with the method as its
+	// fresh proof. It takes the place of one already waiting. It returns when the session ends.
+	ElevateCredential(ctx context.Context, elevation CredentialElevation) (time.Time, error)
+	// UseCredentialReauthentication is UseReauthentication for the fresh proof of a credential.
+	UseCredentialReauthentication(ctx context.Context, userID, credentialID string, notBefore time.Time) error
+	// ChangePassword writes the password, ends the user's other sessions and replaces the
+	// credential, if any, in one transaction. It returns when the application's session ends, or
+	// ErrUserNotFound.
+	ChangePassword(ctx context.Context, change PasswordChange) (time.Time, error)
 	SaveRefreshToken(ctx context.Context, token NewRefreshToken) error
 	// UseRefreshToken exchanges the token for successor, in the same session, in one transaction:
 	// either the token is used and successor is stored, or neither. successor's CreatedAt is the

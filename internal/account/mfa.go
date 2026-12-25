@@ -176,18 +176,20 @@ type FactorKey interface {
 	Digests(message []byte) []encryption.KeyedDigest
 }
 
-// Caller is the signed-in user of a request, as their access token describes them.
+// Caller is the signed-in user of a request, as their access token or session describes them.
 type Caller struct {
 	UserID    string
 	SessionID string
 	// AAL is the assurance level of the token: aal1, aal2, or empty for a token issued before
 	// second factors existed, which counts as aal1.
 	AAL string
+	// CredentialID is set in the session of an application: the credential of the request.
+	CredentialID string
 }
 
 // NewCaller describes the signed-in user of a request from their access token's claims.
 func NewCaller(claims accesstoken.Claims) Caller {
-	return Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL}
+	return Caller{UserID: claims.Subject, SessionID: claims.SessionID, AAL: claims.AAL, CredentialID: claims.CredentialID}
 }
 
 // requireAAL2 refuses a sensitive action to a caller who has a verified factor but did not use it
@@ -334,18 +336,7 @@ func (service *Service) VerifyFactor(ctx context.Context, caller Caller, factorI
 		return SignedIn{}, fmt.Errorf("verify challenge: %w", err)
 	}
 
-	session, err := service.dependencies.Store.ElevateSession(ctx, caller.SessionID, AuthenticationMethod{Method: MethodTOTP, Timestamp: now})
-	if errors.Is(err, ErrSessionNotFound) {
-		return SignedIn{}, err
-	}
-	if err != nil {
-		return SignedIn{}, fmt.Errorf("elevate session: %w", err)
-	}
-	user, err := service.findActiveUser(ctx, caller.UserID)
-	if err != nil {
-		return SignedIn{}, err
-	}
-	return service.issueTokens(ctx, user, session, now)
+	return service.elevate(ctx, caller, AuthenticationMethod{Method: MethodTOTP, Timestamp: now})
 }
 
 // Unenrol removes one of the caller's factors. Removing the last verified one leaves the sessions

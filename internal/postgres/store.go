@@ -533,7 +533,26 @@ func revokeSession(ctx context.Context, database executor, sessionID string, rev
 
 // RevokeOtherSessions ends every open session of the user but one.
 func (store *Store) RevokeOtherSessions(ctx context.Context, userID, keptSessionID string, revokedAt time.Time) error {
-	_, err := store.pool.Exec(ctx, `
+	return pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
+		if err := lockUser(ctx, transaction, userID); err != nil {
+			return err
+		}
+		return revokeOtherSessions(ctx, transaction, userID, keptSessionID, revokedAt)
+	})
+}
+
+// lockUser comes before any change of several sessions of one user. Two such changes would
+// otherwise lock the sessions in different orders, and PostgreSQL would cancel one as a deadlock.
+func lockUser(ctx context.Context, transaction pgx.Tx, userID string) error {
+	if _, err := transaction.Exec(ctx, "SELECT FROM auth.users WHERE id = $1::uuid FOR NO KEY UPDATE", userID); err != nil {
+		return fmt.Errorf("lock user: %w", err)
+	}
+	return nil
+}
+
+// revokeOtherSessions needs the user's row locked, see lockUser.
+func revokeOtherSessions(ctx context.Context, transaction pgx.Tx, userID, keptSessionID string, revokedAt time.Time) error {
+	_, err := transaction.Exec(ctx, `
 		UPDATE auth.sessions
 		SET revoked_at = $3
 		WHERE user_id = $1::uuid AND id <> $2::uuid AND revoked_at IS NULL`,
@@ -547,7 +566,11 @@ func (store *Store) RevokeOtherSessions(ctx context.Context, userID, keptSession
 
 // UpdatePassword replaces the password hash, or removes it when empty, or returns account.ErrUserNotFound.
 func (store *Store) UpdatePassword(ctx context.Context, userID, passwordHash string, updatedAt time.Time) error {
-	tag, err := store.pool.Exec(ctx, `
+	return updatePassword(ctx, store.pool, userID, passwordHash, updatedAt)
+}
+
+func updatePassword(ctx context.Context, database executor, userID, passwordHash string, updatedAt time.Time) error {
+	tag, err := database.Exec(ctx, `
 		UPDATE auth.users
 		SET password_hash = $2, updated_at = $3
 		WHERE id = $1::uuid`,
@@ -715,16 +738,20 @@ func (store *Store) whyLinkRefused(ctx context.Context, hash []byte, purpose acc
 
 // RevokeAllSessions ends every open session of the user.
 func (store *Store) RevokeAllSessions(ctx context.Context, userID string, revokedAt time.Time) error {
-	_, err := store.pool.Exec(ctx, `
-		UPDATE auth.sessions
-		SET revoked_at = $2
-		WHERE user_id = $1::uuid AND revoked_at IS NULL`,
-		userID, revokedAt,
-	)
-	if err != nil {
-		return fmt.Errorf("revoke all sessions: %w", err)
-	}
-	return nil
+	return pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
+		if err := lockUser(ctx, transaction, userID); err != nil {
+			return err
+		}
+		if _, err := transaction.Exec(ctx, `
+			UPDATE auth.sessions
+			SET revoked_at = $2
+			WHERE user_id = $1::uuid AND revoked_at IS NULL`,
+			userID, revokedAt,
+		); err != nil {
+			return fmt.Errorf("revoke all sessions: %w", err)
+		}
+		return nil
+	})
 }
 
 // UseOneTimeCode checks the account's failed codes and uses the code in one statement, then counts

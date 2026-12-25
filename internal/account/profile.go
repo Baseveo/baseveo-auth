@@ -52,54 +52,54 @@ var (
 // change also needs a fresh proof (see requireFreshProof), however recent the session, so that a
 // stolen token cannot lock its owner out; an anonymous user giving their first address needs
 // none.
-func (service *Service) UpdateUser(ctx context.Context, caller Caller, update UserUpdate) (User, error) {
+func (service *Service) UpdateUser(ctx context.Context, caller Caller, update UserUpdate) (UpdatedUser, error) {
 	userID := caller.UserID
 	current, err := service.findActiveUser(ctx, userID)
 	if err != nil {
-		return User{}, err
+		return UpdatedUser{}, err
 	}
 	if update.Password != nil || update.Email != nil {
 		if err := requireAAL2(caller, current); err != nil {
-			return User{}, err
+			return UpdatedUser{}, err
 		}
 	}
 	if update.Password != nil && current.IsAnonymous {
-		return User{}, ErrAnonymousUser
+		return UpdatedUser{}, ErrAnonymousUser
 	}
 
 	newEmail := ""
 	if update.Email != nil {
 		if service.dependencies.Mailer == nil {
-			return User{}, ErrEmailDisabled
+			return UpdatedUser{}, ErrEmailDisabled
 		}
 		newEmail, err = normalizeEmail(*update.Email)
 		if err != nil {
-			return User{}, err
+			return UpdatedUser{}, err
 		}
 	}
 	page, err := service.emailRedirect(update.RedirectTo)
 	if err != nil {
-		return User{}, err
+		return UpdatedUser{}, err
 	}
 	if update.Password != nil {
 		if err := checkPasswordStrength(*update.Password, current.Email, service.passwordMinLength()); err != nil {
-			return User{}, err
+			return UpdatedUser{}, err
 		}
 	}
 	if update.Data != nil {
 		if err := current.UserMetadata.Merged(update.Data).checkSize("data", MaximumUserMetadataBytes); err != nil {
-			return User{}, err
+			return UpdatedUser{}, err
 		}
 	}
 	if newEmail != "" {
 		if err := service.admitEmail(ctx); err != nil {
-			return User{}, err
+			return UpdatedUser{}, err
 		}
 	}
 	// Checked after the fields, so that a refused field does not use up the proof.
 	if (update.Password != nil || update.Email != nil) && !current.IsAnonymous {
 		if err := service.requireFreshProof(ctx, caller, current, update); err != nil {
-			return User{}, err
+			return UpdatedUser{}, err
 		}
 	}
 
@@ -107,7 +107,7 @@ func (service *Service) UpdateUser(ctx context.Context, caller Caller, update Us
 	// was sent less than a minute ago.
 	if newEmail != "" && newEmail != current.Email {
 		if err := service.requestEmailChange(ctx, current, newEmail, page); err != nil {
-			return User{}, err
+			return UpdatedUser{}, err
 		}
 	}
 	if update.Data != nil {
@@ -117,16 +117,21 @@ func (service *Service) UpdateUser(ctx context.Context, caller Caller, update Us
 			return stored.UserMetadata.checkSize("data", MaximumUserMetadataBytes)
 		}, service.dependencies.Now())
 		if err != nil {
-			return User{}, fmt.Errorf("update user_metadata: %w", err)
+			return UpdatedUser{}, fmt.Errorf("update user_metadata: %w", err)
 		}
 	}
+	var applicationSession *ApplicationSession
 	if update.Password != nil {
 		// A password changed together with the email keeps the change just requested.
-		if err := service.changePassword(ctx, userID, caller.SessionID, *update.Password, update.Email == nil); err != nil {
-			return User{}, err
+		if applicationSession, err = service.changePassword(ctx, caller, *update.Password, update.Email == nil); err != nil {
+			return UpdatedUser{}, err
 		}
 	}
-	return service.findUser(ctx, userID)
+	user, err := service.findUser(ctx, userID)
+	if err != nil {
+		return UpdatedUser{}, err
+	}
+	return UpdatedUser{User: user, ApplicationSession: applicationSession}, nil
 }
 
 // requireFreshProof accepts a password or address change that comes with a fresh proof of who
@@ -156,7 +161,12 @@ func (service *Service) requireFreshProof(ctx context.Context, caller Caller, cu
 		}
 		return nil
 	}
-	err := service.dependencies.Store.UseReauthentication(ctx, caller.UserID, caller.SessionID, now.Add(-reauthenticationWindow))
+	var err error
+	if notBefore := now.Add(-reauthenticationWindow); caller.CredentialID != "" {
+		err = service.dependencies.Store.UseCredentialReauthentication(ctx, caller.UserID, caller.CredentialID, notBefore)
+	} else {
+		err = service.dependencies.Store.UseReauthentication(ctx, caller.UserID, caller.SessionID, notBefore)
+	}
 	if err != nil && !errors.Is(err, ErrReauthenticationNeeded) {
 		return fmt.Errorf("use session reauthentication: %w", err)
 	}

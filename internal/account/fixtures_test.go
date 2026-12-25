@@ -190,6 +190,8 @@ type memoryStore struct {
 	users         map[string]account.StoredUser
 	sessions      map[string]*memorySession
 	refreshTokens map[string]*memoryRefreshToken
+	// credentials are by hash.
+	credentials   map[string]*memoryCredential
 	oneTimeTokens map[string]*memoryOneTimeToken
 	// codeFailures holds, by user ID, when each failed email code was tried.
 	codeFailures map[string][]time.Time
@@ -220,6 +222,10 @@ type memorySession struct {
 	aal               string
 	methods           []account.AuthenticationMethod
 	reauthenticatedAt time.Time
+	// Set for the session of an application only.
+	application string
+	lastUsedAt  time.Time
+	expiresAt   time.Time
 }
 
 func (session *memorySession) describe(id string) account.Session {
@@ -237,6 +243,7 @@ func newMemoryStore() *memoryStore {
 		users:            map[string]account.StoredUser{},
 		sessions:         map[string]*memorySession{},
 		refreshTokens:    map[string]*memoryRefreshToken{},
+		credentials:      map[string]*memoryCredential{},
 		oneTimeTokens:    map[string]*memoryOneTimeToken{},
 		codeFailures:     map[string][]time.Time{},
 		factorFailures:   map[string][]time.Time{},

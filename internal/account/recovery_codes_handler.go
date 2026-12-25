@@ -29,7 +29,7 @@ func (handler *Handler) generateRecoveryCodes(writer http.ResponseWriter, reques
 
 	codes, err := handler.service.GenerateRecoveryCodes(request.Context(), NewCaller(claims))
 	switch {
-	case writeFactorError(writer, err):
+	case writeFactorError(writer, request, err):
 	case errors.Is(err, ErrNoVerifiedFactor):
 		writeError(writer, http.StatusUnprocessableEntity, "no_verified_factor", ErrNoVerifiedFactor.Error())
 	case err != nil:
@@ -47,7 +47,7 @@ func (handler *Handler) describeRecoveryCodes(writer http.ResponseWriter, reques
 
 	codes, err := handler.service.DescribeRecoveryCodes(request.Context(), NewCaller(claims))
 	switch {
-	case writeFactorError(writer, err):
+	case writeFactorError(writer, request, err):
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:
@@ -72,7 +72,7 @@ func (handler *Handler) verifyRecoveryCode(writer http.ResponseWriter, request *
 
 	signedIn, err := handler.service.VerifyRecoveryCode(request.Context(), NewCaller(claims), body.Code)
 	switch {
-	case writeFactorError(writer, err):
+	case writeFactorError(writer, request, err):
 	case errors.Is(err, ErrMFAVerificationFailed):
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
 			Error: "mfa_verification_failed", Reason: reasonOf(err), Message: err.Error(), Parameter: "code",

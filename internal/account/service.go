@@ -30,6 +30,8 @@ type PasswordHasher interface {
 // AccessTokenIssuer signs access tokens.
 type AccessTokenIssuer interface {
 	Issue(subject accesstoken.Subject) (accesstoken.Token, error)
+	// Claims gives the claims that a token would carry, without a signature.
+	Claims(subject accesstoken.Subject, issuedAt, expiresAt time.Time) accesstoken.Claims
 }
 
 // Mailer accepts emails and delivers them later. Production uses a mailqueue.Queue.
@@ -45,6 +47,10 @@ type Dependencies struct {
 	PasswordHasher       PasswordHasher
 	AccessTokens         AccessTokenIssuer
 	RefreshTokenLifetime time.Duration
+	// ApplicationSessionInactivity and ApplicationSessionLifetime limit the sessions of
+	// server-rendered applications; zero means the default.
+	ApplicationSessionInactivity time.Duration
+	ApplicationSessionLifetime   time.Duration
 	// Now is time.Now in production.
 	Now func() time.Time
 	// Random is crypto/rand.Reader in production; refresh tokens and link tokens are drawn from it.
@@ -90,11 +96,15 @@ type SignedIn struct {
 	AccessTokenIssuedAt  time.Time
 	AccessTokenExpiresAt time.Time
 	RefreshToken         string
+	// ApplicationSession replaces the tokens when the server of an application signs the user in.
+	ApplicationSession *ApplicationSession
 }
 
 // Service runs the account use cases.
 type Service struct {
 	dependencies Dependencies
+	// application is set by ForApplication.
+	application string
 	// decoyPasswordHash is checked when the email is unknown, so that an unknown email takes as
 	// long to reject as a wrong password and response times do not reveal which emails exist.
 	decoyPasswordHash string
@@ -108,6 +118,12 @@ func NewService(dependencies Dependencies) (*Service, error) {
 	}
 	if dependencies.EmailTemplates == nil {
 		dependencies.EmailTemplates = emailtemplate.Default()
+	}
+	if dependencies.ApplicationSessionInactivity == 0 {
+		dependencies.ApplicationSessionInactivity = DefaultApplicationSessionInactivity
+	}
+	if dependencies.ApplicationSessionLifetime == 0 {
+		dependencies.ApplicationSessionLifetime = DefaultApplicationSessionLifetime
 	}
 	if dependencies.PasswordMinLength == 0 {
 		dependencies.PasswordMinLength = DefaultPasswordMinLength
@@ -399,6 +415,9 @@ func (service *Service) openSessionWithProof(ctx context.Context, user User, pro
 	if reauthenticated {
 		newSession.ReauthenticatedAt = now
 	}
+	if service.application != "" {
+		return service.startApplicationSession(ctx, signedInUser, newSession)
+	}
 	session, err := service.dependencies.Store.StartSession(ctx, newSession)
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("start session: %w", err)
@@ -433,16 +452,7 @@ func (service *Service) newRefreshToken(now time.Time) (string, NewRefreshToken,
 
 // signIn signs an access token for the session and gives it to the user with refreshToken.
 func (service *Service) signIn(user User, session Session, refreshToken string, now time.Time) (SignedIn, error) {
-	accessToken, err := service.dependencies.AccessTokens.Issue(accesstoken.Subject{
-		UserID:       user.ID,
-		Email:        user.Email,
-		SessionID:    session.ID,
-		UserMetadata: user.UserMetadata.orEmpty(),
-		AppMetadata:  user.AppMetadata.orEmpty(),
-		AAL:          session.AAL,
-		Methods:      tokenMethods(session.Methods),
-		IsAnonymous:  user.IsAnonymous,
-	})
+	accessToken, err := service.dependencies.AccessTokens.Issue(service.subject(user, session))
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("issue access token: %w", err)
 	}
@@ -454,6 +464,20 @@ func (service *Service) signIn(user User, session Session, refreshToken string, 
 		AccessTokenExpiresAt: accessToken.ExpiresAt,
 		RefreshToken:         refreshToken,
 	}, nil
+}
+
+// subject describes the session's user for their claims.
+func (service *Service) subject(user User, session Session) accesstoken.Subject {
+	return accesstoken.Subject{
+		UserID:       user.ID,
+		Email:        user.Email,
+		SessionID:    session.ID,
+		UserMetadata: user.UserMetadata.orEmpty(),
+		AppMetadata:  user.AppMetadata.orEmpty(),
+		AAL:          session.AAL,
+		Methods:      tokenMethods(session.Methods),
+		IsAnonymous:  user.IsAnonymous,
+	}
 }
 
 // tokenMethods lists the session's methods for the amr claim.

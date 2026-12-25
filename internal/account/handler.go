@@ -23,6 +23,10 @@ var bodyDecoder = httperror.BodyDecoder{ErrorCode: "invalid_request", MaxBytes: 
 // grantTypes are the values POST /token accepts in grant_type, in the order errors list them.
 var grantTypes = []string{"password", "refresh_token", "pkce"}
 
+// applicationGrantTypes are those of an application's server, whose sessions have no token to
+// refresh.
+var applicationGrantTypes = []string{"password", "pkce"}
+
 // AccessTokenVerifier checks access tokens presented as bearer tokens.
 type AccessTokenVerifier interface {
 	Verify(value string) (accesstoken.Claims, error)
@@ -58,6 +62,8 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("GET /settings", handler.settings)
 	router.HandleFunc("POST /anonymous", handler.signInAnonymously)
 	handler.registerFactors(router)
+	// For the gateway only, see checkSession.
+	router.HandleFunc("POST /internal/sessions/resolve", handler.checkSession)
 	handler.registerAdmin(router)
 }
 
@@ -221,7 +227,7 @@ func (handler *Handler) signUp(writer http.ResponseWriter, request *http.Request
 		return
 	}
 
-	result, err := handler.service.SignUp(request.Context(), body.Email, body.Password, body.Data, body.RedirectTo)
+	result, err := handler.serviceFor(request).SignUp(request.Context(), body.Email, body.Password, body.Data, body.RedirectTo)
 	switch {
 	case errors.Is(err, ErrSignUpDisabled):
 		writeError(writer, http.StatusForbidden, "signup_disabled", ErrSignUpDisabled.Error())
@@ -243,35 +249,39 @@ func (handler *Handler) token(writer http.ResponseWriter, request *http.Request)
 		err      error
 	)
 
-	switch request.URL.Query().Get("grant_type") {
+	grantType, accepted := request.URL.Query().Get("grant_type"), grantTypes
+	if request.Header.Get(applicationHeader) != "" {
+		accepted = applicationGrantTypes
+	}
+	if !slices.Contains(accepted, grantType) {
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+			Error:      "unsupported_grant_type",
+			Message:    "grant_type must be " + strings.Join(accepted[:len(accepted)-1], ", ") + " or " + accepted[len(accepted)-1],
+			Parameter:  "grant_type",
+			Expected:   accepted,
+			Suggestion: suggest.Closest(grantType, accepted),
+		})
+		return
+	}
+	switch grantType {
 	case "password":
 		var body credentialsRequest
 		if !bodyDecoder.Decode(writer, request, &body) {
 			return
 		}
-		signedIn, err = handler.service.SignInWithPassword(request.Context(), body.Email, body.Password)
+		signedIn, err = handler.serviceFor(request).SignInWithPassword(request.Context(), body.Email, body.Password)
 	case "refresh_token":
 		var body refreshRequest
 		if !bodyDecoder.Decode(writer, request, &body) {
 			return
 		}
 		signedIn, err = handler.service.Refresh(request.Context(), body.RefreshToken)
-	case "pkce":
+	default: // pkce
 		var body authCodeRequest
 		if !bodyDecoder.Decode(writer, request, &body) {
 			return
 		}
-		signedIn, err = handler.service.ExchangeAuthCode(request.Context(), body.AuthCode, body.CodeVerifier)
-	default:
-		grantType := request.URL.Query().Get("grant_type")
-		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
-			Error:      "unsupported_grant_type",
-			Message:    "grant_type must be password, refresh_token or pkce",
-			Parameter:  "grant_type",
-			Expected:   grantTypes,
-			Suggestion: suggest.Closest(grantType, grantTypes),
-		})
-		return
+		signedIn, err = handler.serviceFor(request).ExchangeAuthCode(request.Context(), body.AuthCode, body.CodeVerifier)
 	}
 
 	switch {
@@ -310,7 +320,7 @@ func (handler *Handler) currentUser(writer http.ResponseWriter, request *http.Re
 	switch {
 	case errors.Is(err, ErrUserNotFound):
 		// The token is genuine but its user was deleted since.
-		writeUnauthorized(writer, "user_not_found")
+		writeUnauthorized(writer, request, "user_not_found")
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:
@@ -335,7 +345,7 @@ func (handler *Handler) updateUser(writer http.ResponseWriter, request *http.Req
 		return
 	}
 
-	user, err := handler.service.UpdateUser(request.Context(), NewCaller(claims), UserUpdate(body))
+	updated, err := handler.service.UpdateUser(request.Context(), NewCaller(claims), UserUpdate(body))
 	switch {
 	case writeCredentialsError(writer, err):
 	case errors.Is(err, ErrInsufficientAAL):
@@ -371,12 +381,16 @@ func (handler *Handler) updateUser(writer http.ResponseWriter, request *http.Req
 			Error: "rate_limited", Reason: "email_sent_recently", Parameter: "email",
 			Message: "an email change link was sent less than " + seconds + " seconds ago",
 		})
+	case errors.Is(err, ErrInvalidSession):
+		writeInvalidSession(writer, err)
 	case errors.Is(err, ErrUserNotFound):
-		writeUnauthorized(writer, "user_not_found")
+		writeUnauthorized(writer, request, "user_not_found")
 	case err != nil:
 		writeInternalError(writer, request, err)
+	case updated.ApplicationSession != nil:
+		writeJSON(writer, http.StatusOK, newApplicationSessionResponse(updated.User, *updated.ApplicationSession))
 	default:
-		writeJSON(writer, http.StatusOK, newUserResponse(user))
+		writeJSON(writer, http.StatusOK, newUserResponse(updated.User))
 	}
 }
 
@@ -399,7 +413,7 @@ func (handler *Handler) reauthenticate(writer http.ResponseWriter, request *http
 			Error: "rate_limited", Reason: "email_sent_recently", Message: "a reauthentication code was sent less than " + seconds + " seconds ago",
 		})
 	case errors.Is(err, ErrUserNotFound):
-		writeUnauthorized(writer, "user_not_found")
+		writeUnauthorized(writer, request, "user_not_found")
 	case err != nil:
 		writeInternalError(writer, request, err)
 	default:
@@ -425,9 +439,9 @@ func (handler *Handler) verify(writer http.ResponseWriter, request *http.Request
 	)
 	switch {
 	case body.Token != "" && body.Code == "" && body.Email == "":
-		signedIn, err = handler.service.Verify(request.Context(), purpose, body.Token)
+		signedIn, err = handler.serviceFor(request).Verify(request.Context(), purpose, body.Token)
 	case body.Token == "" && body.Code != "" && body.Email != "":
-		signedIn, err = handler.service.VerifyCode(request.Context(), purpose, body.Email, body.Code)
+		signedIn, err = handler.serviceFor(request).VerifyCode(request.Context(), purpose, body.Email, body.Code)
 	default:
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
 			Error:    "invalid_request",
@@ -662,25 +676,32 @@ func (handler *Handler) settings(writer http.ResponseWriter, _ *http.Request) {
 }
 
 func (handler *Handler) authenticate(writer http.ResponseWriter, request *http.Request) (accesstoken.Claims, bool) {
+	if request.Header.Get(applicationHeader) != "" {
+		return authenticateApplication(writer, request)
+	}
 	value, found := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
 	if !found || value == "" {
-		writeUnauthorized(writer, "missing_token")
+		writeUnauthorized(writer, request, "missing_token")
 		return accesstoken.Claims{}, false
 	}
 
 	claims, err := handler.verifier.Verify(value)
 	switch {
 	case errors.Is(err, accesstoken.ErrTokenExpired):
-		writeUnauthorized(writer, "token_expired")
+		writeUnauthorized(writer, request, "token_expired")
 		return accesstoken.Claims{}, false
 	case err != nil:
-		writeUnauthorized(writer, "invalid_token")
+		writeUnauthorized(writer, request, "invalid_token")
 		return accesstoken.Claims{}, false
 	}
 	return claims, true
 }
 
-func newSessionResponse(signedIn SignedIn) sessionResponse {
+// newSessionResponse gives a credential to the server of an application, and tokens otherwise.
+func newSessionResponse(signedIn SignedIn) any {
+	if signedIn.ApplicationSession != nil {
+		return newApplicationSessionResponse(signedIn.User, *signedIn.ApplicationSession)
+	}
 	return sessionResponse{
 		AccessToken:  signedIn.AccessToken,
 		TokenType:    "bearer",
@@ -728,7 +749,12 @@ func optionalTime(value time.Time) *time.Time {
 
 // writeUnauthorized refuses the access token. reason tells a client whether refreshing the
 // session can help (token_expired) or not.
-func writeUnauthorized(writer http.ResponseWriter, reason string) {
+func writeUnauthorized(writer http.ResponseWriter, request *http.Request, reason string) {
+	if request.Header.Get(applicationHeader) != "" {
+		// The session was valid when the gateway checked it: it ended, or its user was deleted, since.
+		writeInvalidSession(writer, ErrApplicationSessionEnded)
+		return
+	}
 	writer.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 	httperror.Write(writer, http.StatusUnauthorized, httperror.Response{
 		Error: "invalid_token", Reason: reason, Message: "missing, invalid or expired access token",

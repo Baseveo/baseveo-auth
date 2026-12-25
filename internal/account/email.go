@@ -307,38 +307,48 @@ func (service *Service) RequestPasswordRecovery(ctx context.Context, email, redi
 // ChangePassword sets a new password for a signed-in user, ends their other sessions and cancels
 // a pending email change: after a stolen account, this is what locks the thief out.
 func (service *Service) ChangePassword(ctx context.Context, userID, sessionID, newPassword string) (User, error) {
-	if err := service.changePassword(ctx, userID, sessionID, newPassword, true); err != nil {
+	if _, err := service.changePassword(ctx, Caller{UserID: userID, SessionID: sessionID}, newPassword, true); err != nil {
 		return User{}, err
 	}
 	return service.findUser(ctx, userID)
 }
 
-func (service *Service) changePassword(ctx context.Context, userID, sessionID, newPassword string, cancelEmailChange bool) error {
-	current, err := service.findActiveUser(ctx, userID)
+// changePassword also gives the new credential of an application's session.
+func (service *Service) changePassword(ctx context.Context, caller Caller, newPassword string, cancelEmailChange bool) (*ApplicationSession, error) {
+	current, err := service.findActiveUser(ctx, caller.UserID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkPasswordStrength(newPassword, current.Email, service.passwordMinLength()); err != nil {
-		return err
+		return nil, err
 	}
 	passwordHash, err := service.dependencies.PasswordHasher.Hash(newPassword)
 	if err != nil {
-		return fmt.Errorf("hash password: %w", err)
+		return nil, fmt.Errorf("hash password: %w", err)
 	}
 
 	now := service.dependencies.Now()
-	if err := service.dependencies.Store.UpdatePassword(ctx, userID, passwordHash, now); err != nil {
-		return fmt.Errorf("update password: %w", err)
-	}
-	if err := service.dependencies.Store.RevokeOtherSessions(ctx, userID, sessionID, now); err != nil {
-		return fmt.Errorf("revoke other sessions: %w", err)
-	}
-	if cancelEmailChange && current.NewEmail != "" {
-		if err := service.cancelEmailChange(ctx, userID, now); err != nil {
-			return err
+	change := PasswordChange{UserID: caller.UserID, PasswordHash: passwordHash, SessionID: caller.SessionID, ChangedAt: now}
+	var credential string
+	if caller.CredentialID != "" {
+		change.CredentialID = caller.CredentialID
+		if credential, change.NewCredentialHash, err = service.newCredential(); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	expiresAt, err := service.dependencies.Store.ChangePassword(ctx, change)
+	if err != nil {
+		return nil, fmt.Errorf("change password: %w", err)
+	}
+	if cancelEmailChange && current.NewEmail != "" {
+		if err := service.cancelEmailChange(ctx, caller.UserID, now); err != nil {
+			return nil, err
+		}
+	}
+	if caller.CredentialID == "" {
+		return nil, nil
+	}
+	return &ApplicationSession{Credential: credential, ExpiresAt: expiresAt}, nil
 }
 
 // cancelEmailChange makes the pending email change link unusable and forgets its address.
