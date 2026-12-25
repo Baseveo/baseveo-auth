@@ -44,7 +44,7 @@ Routes have no prefix: the gateway publishes the service under `/auth/v1` and re
 | `POST /invite` | `service_role` key, `{"email", "data", "redirect_to"}` | 201 and the user; an invitation link is sent |
 | `GET /session` | the server of an application, with a session | 200 and `{"user", "session": {"aal", "amr"}}`: how the user signed in, which other clients read in their access token |
 | `POST /realtime-token` | the server of an application, with a session | 200 and `{"token", "expires_at"}`; see "Realtime" |
-| `POST /internal/sessions/resolve` | the gateway only, `{"credential"}` | 200 and `{"claims"}`; see "Sessions of server-rendered applications" |
+| `POST /internal/sessions/resolve` | the gateway only, `{"credential", "access_token"}`; `access_token`, optional, is `true` for a call of an edge function | 200 and `{"claims"}`, and `access_token` when asked; see "Sessions of server-rendered applications" |
 | `GET /.well-known/jwks.json` | | 200 and `{"keys"}`, the accepted public keys; public cache of 5 minutes |
 | `GET /healthz` | | 200 and `{"service":"auth","status":"ok","version"}`: the release tag, or `dev` for a local build; through the gateway, `GET /auth/v1/healthz` with an API key |
 | `GET /readyz` | | Whether the service can serve requests now: 200, or 503 when the database does not answer, see [Readiness](#readiness) |
@@ -166,6 +166,8 @@ The credential is `bvs_` followed by 256 random bits. Only its SHA-256 is stored
 A session ends after `SSR_SESSION_INACTIVITY` without a request, and after `SSR_SESSION_LIFETIME` in any case. Both limits are checked on every request. The last use is written at most every 5 minutes, so that a session can end up to 5 minutes before its full inactivity limit, never after. A sign-out, a ban or a deletion applies to every check that starts after it.
 
 `POST /internal/sessions/resolve` is that check. It needs `X-Baseveo-Internal: gateway`, which the gateway only adds to its own calls, and answers 404 `not_found` without it. The claims are those of an access token, with `credential_id` in addition, which names the credential and is not a secret. The check reads the database in one statement. When it cannot, it answers 503 `session_check_unavailable`, which says nothing about the session: the browser keeps its cookie.
+
+For a call of an edge function, the gateway asks with `"access_token": true`. The answer then also holds an access token of 5 minutes at most, which never outlives the session. The function calls the API with it as the user, and never sees the credential. Like any access token, it lasts until it expires, even if the session ends before.
 
 ### Realtime
 
