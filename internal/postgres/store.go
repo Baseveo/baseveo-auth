@@ -420,7 +420,11 @@ func (store *Store) UseReauthentication(ctx context.Context, userID, sessionID s
 
 // SaveRefreshToken stores the hash of a new refresh token.
 func (store *Store) SaveRefreshToken(ctx context.Context, token account.NewRefreshToken) error {
-	_, err := store.pool.Exec(ctx, `
+	return insertRefreshToken(ctx, store.pool, token)
+}
+
+func insertRefreshToken(ctx context.Context, database executor, token account.NewRefreshToken) error {
+	_, err := database.Exec(ctx, `
 		INSERT INTO auth.refresh_tokens (token_hash, session_id, created_at, expires_at)
 		VALUES ($1, $2::uuid, $3, $4)`,
 		token.Hash, token.SessionID, token.CreatedAt, token.ExpiresAt,
@@ -431,50 +435,91 @@ func (store *Store) SaveRefreshToken(ctx context.Context, token account.NewRefre
 	return nil
 }
 
-// UseRefreshToken marks the token as used in a single UPDATE, so that of two concurrent
-// requests with the same token only one can succeed.
-func (store *Store) UseRefreshToken(ctx context.Context, hash []byte, usedAt time.Time) (account.UsedRefreshToken, error) {
-	var (
-		used    account.UsedRefreshToken
-		methods []byte
-	)
-	err := store.pool.QueryRow(ctx, `
-		UPDATE auth.refresh_tokens AS token
-		SET used_at = $2
-		FROM auth.sessions AS session
-		WHERE token.token_hash = $1
-		  AND token.used_at IS NULL
-		  AND session.id = token.session_id
-		RETURNING token.session_id::text, session.aal, session.authentication_methods, session.user_id::text,
-			token.expires_at, session.revoked_at IS NOT NULL`,
-		hash, usedAt,
-	).Scan(&used.Session.ID, &used.Session.AAL, &methods, &used.UserID, &used.ExpiresAt, &used.SessionRevoked)
-	if err == nil {
-		if used.Session.Methods, err = readSessionMethods(methods); err != nil {
-			return account.UsedRefreshToken{}, err
+// UseRefreshToken exchanges a refresh token for its successor in one transaction.
+//
+// The session's row is locked first. A sign-out updates that row, so it runs either before the
+// exchange, which then sees it, or after, and then ends the session with its new token.
+func (store *Store) UseRefreshToken(ctx context.Context, hash []byte, successor account.NewRefreshToken, issue func(account.UsedRefreshToken) error) error {
+	reused := false
+	err := pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
+		var (
+			used    account.UsedRefreshToken
+			userID  string
+			methods []byte
+		)
+		err := transaction.QueryRow(ctx, `
+			SELECT session.id::text, session.aal, session.authentication_methods, session.user_id::text,
+				session.revoked_at IS NOT NULL
+			FROM auth.sessions AS session
+			JOIN auth.refresh_tokens AS token ON token.session_id = session.id
+			WHERE token.token_hash = $1
+			FOR NO KEY UPDATE OF session`,
+			hash,
+		).Scan(&used.Session.ID, &used.Session.AAL, &methods, &userID, &used.SessionRevoked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return account.ErrRefreshTokenNotFound
 		}
-		return used, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return account.UsedRefreshToken{}, fmt.Errorf("mark refresh token as used: %w", err)
-	}
+		if err != nil {
+			return fmt.Errorf("lock session of refresh token: %w", err)
+		}
+		if used.Session.Methods, err = readSessionMethods(methods); err != nil {
+			return err
+		}
 
-	// Nothing updated: the token is either unknown or already used.
-	err = store.pool.QueryRow(ctx,
-		"SELECT session_id::text FROM auth.refresh_tokens WHERE token_hash = $1", hash,
-	).Scan(&used.Session.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return account.UsedRefreshToken{}, account.ErrRefreshTokenNotFound
-	}
+		// Read in its own statement: the one above may have waited for the lock, and would show
+		// the token as it was before the wait.
+		err = transaction.QueryRow(ctx, `
+			SELECT expires_at, used_at IS NOT NULL FROM auth.refresh_tokens WHERE token_hash = $1`,
+			hash,
+		).Scan(&used.ExpiresAt, &reused)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return account.ErrRefreshTokenNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("select refresh token: %w", err)
+		}
+		if reused {
+			// No error here, which would undo the revocation.
+			return revokeSession(ctx, transaction, used.Session.ID, successor.CreatedAt)
+		}
+
+		user, err := scanUser(transaction.QueryRow(ctx, `SELECT `+userColumns+` FROM auth.users WHERE id = $1::uuid`, userID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Deleted meanwhile, and the token with them.
+			return account.ErrRefreshTokenNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("select user of refresh token: %w", err)
+		}
+		used.User = user.User
+		if err := issue(used); err != nil {
+			return err
+		}
+
+		if _, err := transaction.Exec(ctx,
+			"UPDATE auth.refresh_tokens SET used_at = $2 WHERE token_hash = $1", hash, successor.CreatedAt,
+		); err != nil {
+			return fmt.Errorf("mark refresh token as used: %w", err)
+		}
+		successor.SessionID = used.Session.ID
+		return insertRefreshToken(ctx, transaction, successor)
+	})
 	if err != nil {
-		return account.UsedRefreshToken{}, fmt.Errorf("select refresh token: %w", err)
+		return err
 	}
-	return used, account.ErrRefreshTokenReused
+	if reused {
+		return account.ErrRefreshTokenReused
+	}
+	return nil
 }
 
 // RevokeSession ends a session. Revoking an already revoked session keeps its first revocation time.
 func (store *Store) RevokeSession(ctx context.Context, sessionID string, revokedAt time.Time) error {
-	_, err := store.pool.Exec(ctx, `
+	return revokeSession(ctx, store.pool, sessionID, revokedAt)
+}
+
+func revokeSession(ctx context.Context, database executor, sessionID string, revokedAt time.Time) error {
+	_, err := database.Exec(ctx, `
 		UPDATE auth.sessions
 		SET revoked_at = $2
 		WHERE id = $1::uuid AND revoked_at IS NULL`,

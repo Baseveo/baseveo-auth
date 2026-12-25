@@ -286,33 +286,39 @@ func (service *Service) upgradePasswordHash(ctx context.Context, storedUser Stor
 // works once: presenting a used one revokes the whole session, since it was probably stolen.
 func (service *Service) Refresh(ctx context.Context, refreshToken string) (SignedIn, error) {
 	now := service.dependencies.Now()
+	successor, stored, err := service.newRefreshToken(now)
+	if err != nil {
+		return SignedIn{}, err
+	}
 
-	used, err := service.dependencies.Store.UseRefreshToken(ctx, hashToken(refreshToken), now)
+	// The access token is signed inside the exchange, so that a failure to sign it leaves the
+	// client's refresh token usable.
+	var signedIn SignedIn
+	err = service.dependencies.Store.UseRefreshToken(ctx, hashToken(refreshToken), stored, func(used UsedRefreshToken) error {
+		// A ban and a soft deletion are written just before they end the sessions: in between,
+		// the session counts as ended already.
+		if used.SessionRevoked || used.User.bannedAt(now) || !used.User.DeletedAt.IsZero() {
+			return ErrSessionRevoked
+		}
+		if !now.Before(used.ExpiresAt) {
+			return ErrRefreshTokenExpired
+		}
+		// The session keeps its level: a refreshed aal2 session stays aal2.
+		var issueErr error
+		signedIn, issueErr = service.signIn(used.User, used.Session, successor, now)
+		return issueErr
+	})
 	switch {
 	case errors.Is(err, ErrRefreshTokenReused):
-		if revokeErr := service.dependencies.Store.RevokeSession(ctx, used.Session.ID, now); revokeErr != nil {
-			return SignedIn{}, fmt.Errorf("revoke session after refresh token reuse: %w", revokeErr)
-		}
 		return SignedIn{}, ErrRefreshTokenReplayed
 	case errors.Is(err, ErrRefreshTokenNotFound):
 		return SignedIn{}, ErrUnknownRefreshToken
+	case errors.Is(err, ErrInvalidRefreshToken):
+		return SignedIn{}, err
 	case err != nil:
 		return SignedIn{}, fmt.Errorf("use refresh token: %w", err)
 	}
-
-	if used.SessionRevoked {
-		return SignedIn{}, ErrSessionRevoked
-	}
-	if !now.Before(used.ExpiresAt) {
-		return SignedIn{}, ErrRefreshTokenExpired
-	}
-
-	user, err := service.dependencies.Store.FindUserByID(ctx, used.UserID)
-	if err != nil {
-		return SignedIn{}, fmt.Errorf("find user: %w", err)
-	}
-	// The session keeps its level: a refreshed aal2 session stays aal2.
-	return service.issueTokens(ctx, user, used.Session, now)
+	return signedIn, nil
 }
 
 // SignOutScope says which sessions a sign-out ends.
@@ -401,21 +407,32 @@ func (service *Service) openSessionWithProof(ctx context.Context, user User, pro
 }
 
 func (service *Service) issueTokens(ctx context.Context, user User, session Session, now time.Time) (SignedIn, error) {
-	refreshToken, err := service.randomToken()
+	refreshToken, stored, err := service.newRefreshToken(now)
 	if err != nil {
-		return SignedIn{}, fmt.Errorf("generate refresh token: %w", err)
+		return SignedIn{}, err
 	}
-
-	err = service.dependencies.Store.SaveRefreshToken(ctx, NewRefreshToken{
-		Hash:      hashToken(refreshToken),
-		SessionID: session.ID,
-		CreatedAt: now,
-		ExpiresAt: now.Add(service.dependencies.RefreshTokenLifetime),
-	})
-	if err != nil {
+	stored.SessionID = session.ID
+	if err := service.dependencies.Store.SaveRefreshToken(ctx, stored); err != nil {
 		return SignedIn{}, fmt.Errorf("save refresh token: %w", err)
 	}
+	return service.signIn(user, session, refreshToken, now)
+}
 
+// newRefreshToken draws a refresh token and gives what to store for it, without its session.
+func (service *Service) newRefreshToken(now time.Time) (string, NewRefreshToken, error) {
+	refreshToken, err := service.randomToken()
+	if err != nil {
+		return "", NewRefreshToken{}, fmt.Errorf("generate refresh token: %w", err)
+	}
+	return refreshToken, NewRefreshToken{
+		Hash:      hashToken(refreshToken),
+		CreatedAt: now,
+		ExpiresAt: now.Add(service.dependencies.RefreshTokenLifetime),
+	}, nil
+}
+
+// signIn signs an access token for the session and gives it to the user with refreshToken.
+func (service *Service) signIn(user User, session Session, refreshToken string, now time.Time) (SignedIn, error) {
 	accessToken, err := service.dependencies.AccessTokens.Issue(accesstoken.Subject{
 		UserID:       user.ID,
 		Email:        user.Email,

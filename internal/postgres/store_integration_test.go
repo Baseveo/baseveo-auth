@@ -78,6 +78,19 @@ func saveRefreshToken(t *testing.T, store *postgres.Store, sessionID, token stri
 	return sum[:]
 }
 
+// useRefreshToken exchanges the token of hash and returns what the store said of it.
+func useRefreshToken(t *testing.T, store *postgres.Store, hash []byte) (account.UsedRefreshToken, error) {
+	t.Helper()
+	successor := sha256.Sum256(append([]byte("after "), hash...))
+	var used account.UsedRefreshToken
+	err := store.UseRefreshToken(t.Context(), hash, account.NewRefreshToken{Hash: successor[:], CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+		func(found account.UsedRefreshToken) error {
+			used = found
+			return nil
+		})
+	return used, err
+}
+
 func TestMigrateCanRunTwice(t *testing.T) {
 	databaseURL := os.Getenv(databaseURLVariable)
 	if databaseURL == "" {
@@ -130,8 +143,8 @@ func TestRefreshTokenCanBeUsedOnlyOnce(t *testing.T) {
 	user, sessionID := createUserWithSession(t, store)
 	hash := saveRefreshToken(t, store, sessionID, "token")
 
-	first, firstErr := store.UseRefreshToken(t.Context(), hash, now)
-	second, secondErr := store.UseRefreshToken(t.Context(), hash, now)
+	first, firstErr := useRefreshToken(t, store, hash)
+	_, secondErr := useRefreshToken(t, store, hash)
 
 	require.NoError(t, firstErr)
 	assert.Equal(t, account.UsedRefreshToken{
@@ -139,18 +152,18 @@ func TestRefreshTokenCanBeUsedOnlyOnce(t *testing.T) {
 			ID: sessionID, AAL: account.AAL1,
 			Methods: []account.AuthenticationMethod{{Method: account.MethodPassword, Timestamp: now}},
 		},
-		UserID: user.ID, ExpiresAt: first.ExpiresAt, SessionRevoked: false,
+		User: first.User, ExpiresAt: first.ExpiresAt, SessionRevoked: false,
 	}, first)
+	assert.Equal(t, user.ID, first.User.ID)
 	assert.True(t, now.Add(time.Hour).Equal(first.ExpiresAt))
 	require.ErrorIs(t, secondErr, account.ErrRefreshTokenReused)
-	assert.Equal(t, sessionID, second.Session.ID)
 }
 
 func TestUnknownRefreshTokenIsNotFound(t *testing.T) {
 	store := newStore(t)
 	sum := sha256.Sum256([]byte("never-issued"))
 
-	_, err := store.UseRefreshToken(t.Context(), sum[:], now)
+	_, err := useRefreshToken(t, store, sum[:])
 
 	require.ErrorIs(t, err, account.ErrRefreshTokenNotFound)
 }
@@ -161,7 +174,7 @@ func TestUsingARefreshTokenReportsARevokedSession(t *testing.T) {
 	hash := saveRefreshToken(t, store, sessionID, "token")
 	require.NoError(t, store.RevokeSession(t.Context(), sessionID, now))
 
-	used, err := store.UseRefreshToken(t.Context(), hash, now)
+	used, err := useRefreshToken(t, store, hash)
 
 	require.NoError(t, err)
 	assert.True(t, used.SessionRevoked)
@@ -250,7 +263,7 @@ func TestDeleteUserRemovesTheirRefreshTokens(t *testing.T) {
 	err := store.DeleteUser(t.Context(), user.ID)
 
 	require.NoError(t, err)
-	_, err = store.UseRefreshToken(t.Context(), hash, now)
+	_, err = useRefreshToken(t, store, hash)
 	require.ErrorIs(t, err, account.ErrRefreshTokenNotFound)
 }
 
@@ -380,10 +393,10 @@ func TestUpdatePasswordAndRevokeOtherSessions(t *testing.T) {
 	found, err := store.FindUserByEmail(t.Context(), "alice@example.com")
 	require.NoError(t, err)
 	assert.Equal(t, "new hash", found.PasswordHash)
-	kept, err := store.UseRefreshToken(t.Context(), keptHash, now)
+	kept, err := useRefreshToken(t, store, keptHash)
 	require.NoError(t, err)
 	assert.False(t, kept.SessionRevoked)
-	other, err := store.UseRefreshToken(t.Context(), otherHash, now)
+	other, err := useRefreshToken(t, store, otherHash)
 	require.NoError(t, err)
 	assert.True(t, other.SessionRevoked)
 }
@@ -500,9 +513,9 @@ func TestRevokeAllSessionsEndsEverySessionOfTheUser(t *testing.T) {
 
 	require.NoError(t, store.RevokeAllSessions(t.Context(), user.ID, now))
 
-	first, err := store.UseRefreshToken(t.Context(), firstHash, now)
+	first, err := useRefreshToken(t, store, firstHash)
 	require.NoError(t, err)
-	second, err := store.UseRefreshToken(t.Context(), secondHash, now)
+	second, err := useRefreshToken(t, store, secondHash)
 	require.NoError(t, err)
 	assert.True(t, first.SessionRevoked)
 	assert.True(t, second.SessionRevoked)

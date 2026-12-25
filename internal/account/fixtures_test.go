@@ -459,24 +459,30 @@ func (store *memoryStore) SaveRefreshToken(_ context.Context, token account.NewR
 	return nil
 }
 
-func (store *memoryStore) UseRefreshToken(_ context.Context, hash []byte, _ time.Time) (account.UsedRefreshToken, error) {
+func (store *memoryStore) UseRefreshToken(_ context.Context, hash []byte, successor account.NewRefreshToken, issue func(account.UsedRefreshToken) error) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	token, found := store.refreshTokens[hex.EncodeToString(hash)]
 	if !found {
-		return account.UsedRefreshToken{}, account.ErrRefreshTokenNotFound
+		return account.ErrRefreshTokenNotFound
 	}
-	if token.used {
-		return account.UsedRefreshToken{Session: account.Session{ID: token.sessionID}}, account.ErrRefreshTokenReused
-	}
-	token.used = true
 	session := store.sessions[token.sessionID]
-	return account.UsedRefreshToken{
+	if token.used {
+		session.revoked = true
+		return account.ErrRefreshTokenReused
+	}
+	err := issue(account.UsedRefreshToken{
 		Session:        session.describe(token.sessionID),
-		UserID:         session.userID,
+		User:           store.users[session.userID].User,
 		ExpiresAt:      token.expiresAt,
 		SessionRevoked: session.revoked,
-	}, nil
+	})
+	if err != nil {
+		return err
+	}
+	token.used = true
+	store.refreshTokens[hex.EncodeToString(successor.Hash)] = &memoryRefreshToken{sessionID: token.sessionID, expiresAt: successor.ExpiresAt}
+	return nil
 }
 
 func (store *memoryStore) RevokeSession(_ context.Context, sessionID string, _ time.Time) error {
