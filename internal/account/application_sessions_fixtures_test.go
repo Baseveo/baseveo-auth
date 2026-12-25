@@ -22,6 +22,9 @@ type memoryCredential struct {
 func (store *memoryStore) StartApplicationSession(_ context.Context, newSession account.NewApplicationSession) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
+	if user, found := store.users[newSession.UserID]; !found || user.SessionEpoch != newSession.SessionEpoch {
+		return account.ErrSessionRevoked
+	}
 	methods := []account.AuthenticationMethod{{Method: newSession.Method, Timestamp: newSession.CreatedAt}}
 	sessionID := store.newID()
 	store.sessions[sessionID] = &memorySession{
@@ -141,11 +144,7 @@ func (store *memoryStore) ChangePassword(_ context.Context, change account.Passw
 	}
 	user.PasswordHash, user.UpdatedAt = change.PasswordHash, change.ChangedAt
 	store.users[change.UserID] = user
-	for sessionID, session := range store.sessions {
-		if session.userID == change.UserID && sessionID != change.SessionID {
-			session.revoked = true
-		}
-	}
+	store.endSessions(change.UserID, change.SessionID)
 	if credential == nil {
 		return time.Time{}, nil
 	}

@@ -21,20 +21,23 @@ func (store *Store) StartApplicationSession(ctx context.Context, newSession acco
 	if err != nil {
 		return err
 	}
-	_, err = store.pool.Exec(ctx, `
+	tag, err := store.pool.Exec(ctx, `
 		WITH session AS (
 			INSERT INTO auth.sessions (user_id, created_at, authentication_methods, application, last_used_at, expires_at)
-			VALUES ($1::uuid, $2, jsonb_build_array($3::jsonb), $4, $2, $5)
+			SELECT id, $2, jsonb_build_array($3::jsonb), $6, $2, $7 FROM `+startedFrom+`
 			RETURNING id, authentication_methods
 		)
 		INSERT INTO auth.session_credentials
 			(credential_hash, session_id, aal, authentication_methods, reauthenticated_at, created_at, first_used_at)
-		SELECT $6, session.id, 'aal1', session.authentication_methods, $7, $2, $2 FROM session`,
-		newSession.UserID, newSession.CreatedAt, method, newSession.Application, newSession.ExpiresAt,
-		newSession.CredentialHash, nullableTime(newSession.ReauthenticatedAt),
+		SELECT $8, session.id, 'aal1', session.authentication_methods, $4, $2, $2 FROM session`,
+		newSession.UserID, newSession.CreatedAt, method, nullableTime(newSession.ReauthenticatedAt), newSession.SessionEpoch,
+		newSession.Application, newSession.ExpiresAt, newSession.CredentialHash,
 	)
 	if err != nil {
 		return fmt.Errorf("insert application session: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return account.ErrSessionRevoked
 	}
 	return nil
 }
@@ -240,7 +243,9 @@ func (store *Store) UseCredentialReauthentication(ctx context.Context, userID, c
 func (store *Store) ChangePassword(ctx context.Context, change account.PasswordChange) (time.Time, error) {
 	var expiresAt time.Time
 	err := pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
-		// This locks the user's row first, as lockUser does.
+		if err := raiseSessionEpoch(ctx, transaction, change.UserID); err != nil {
+			return err
+		}
 		if err := updatePassword(ctx, transaction, change.UserID, change.PasswordHash, change.ChangedAt); err != nil {
 			return err
 		}

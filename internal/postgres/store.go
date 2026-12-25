@@ -35,7 +35,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 // users, without an alias.
 const userColumns = `id::text, email, password_hash, created_at, updated_at, email_confirmed_at,
 	last_sign_in_at, banned_until, deleted_at, new_email, user_metadata, app_metadata, is_anonymous,
-	email_change_confirmed_by,
+	email_change_confirmed_by, session_epoch,
 	coalesce((
 		SELECT jsonb_agg(jsonb_build_object(
 			'id', factor.id, 'friendly_name', factor.friendly_name, 'factor_type', factor.factor_type,
@@ -66,7 +66,7 @@ func scanUser(row pgx.Row, extra ...any) (account.StoredUser, error) {
 	destinations := append([]any{
 		&user.ID, &email, &passwordHash, &user.CreatedAt, &user.UpdatedAt, &emailConfirmedAt,
 		&lastSignInAt, &bannedUntil, &deletedAt, &newEmail, &userMetadata, &appMetadata, &user.IsAnonymous,
-		&emailChangeConfirmedBy, &factors,
+		&emailChangeConfirmedBy, &user.SessionEpoch, &factors,
 	}, extra...)
 	if err := row.Scan(destinations...); err != nil {
 		return account.StoredUser{}, err
@@ -180,6 +180,14 @@ func (store *Store) UpdateUser(ctx context.Context, id string, change func(*acco
 		}
 		if err := change(&user); err != nil {
 			return err
+		}
+		if user.EndSessions {
+			if err := raiseSessionEpoch(ctx, transaction, id); err != nil {
+				return err
+			}
+			if err := revokeAllSessions(ctx, transaction, id, updatedAt); err != nil {
+				return err
+			}
 		}
 		userMetadata, err := encodeMetadata(user.UserMetadata)
 		if err != nil {
@@ -345,6 +353,11 @@ func encodeSessionMethod(method account.AuthenticationMethod) (string, error) {
 	return string(encoded), nil
 }
 
+// startedFrom gives the user $1 of a new session if their epoch is still $5. The lock waits for a
+// change that is ending their sessions, then reads the epoch it wrote; and such a change waits for
+// the new session, which it then ends.
+const startedFrom = "auth.users WHERE id = $1::uuid AND session_epoch = $5 FOR SHARE"
+
 // StartSession opens a session at aal1 and returns it.
 func (store *Store) StartSession(ctx context.Context, newSession account.NewSession) (account.Session, error) {
 	method, err := encodeSessionMethod(account.AuthenticationMethod{Method: newSession.Method, Timestamp: newSession.CreatedAt})
@@ -355,10 +368,13 @@ func (store *Store) StartSession(ctx context.Context, newSession account.NewSess
 	var methods []byte
 	err = store.pool.QueryRow(ctx, `
 		INSERT INTO auth.sessions (user_id, created_at, aal, authentication_methods, reauthenticated_at)
-		VALUES ($1::uuid, $2, 'aal1', jsonb_build_array($3::jsonb), $4)
+		SELECT id, $2, 'aal1', jsonb_build_array($3::jsonb), $4 FROM `+startedFrom+`
 		RETURNING id::text, authentication_methods`,
-		newSession.UserID, newSession.CreatedAt, method, nullableTime(newSession.ReauthenticatedAt),
+		newSession.UserID, newSession.CreatedAt, method, nullableTime(newSession.ReauthenticatedAt), newSession.SessionEpoch,
 	).Scan(&session.ID, &methods)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return account.Session{}, account.ErrSessionRevoked
+	}
 	if err != nil {
 		return account.Session{}, fmt.Errorf("insert session: %w", err)
 	}
@@ -534,23 +550,24 @@ func revokeSession(ctx context.Context, database executor, sessionID string, rev
 // RevokeOtherSessions ends every open session of the user but one.
 func (store *Store) RevokeOtherSessions(ctx context.Context, userID, keptSessionID string, revokedAt time.Time) error {
 	return pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
-		if err := lockUser(ctx, transaction, userID); err != nil {
+		if err := raiseSessionEpoch(ctx, transaction, userID); err != nil {
 			return err
 		}
 		return revokeOtherSessions(ctx, transaction, userID, keptSessionID, revokedAt)
 	})
 }
 
-// lockUser comes before any change of several sessions of one user. Two such changes would
+// raiseSessionEpoch comes before any change of several sessions of one user. It makes the sign-ins
+// under way open no session, see startedFrom. It also locks the user's row: two such changes would
 // otherwise lock the sessions in different orders, and PostgreSQL would cancel one as a deadlock.
-func lockUser(ctx context.Context, transaction pgx.Tx, userID string) error {
-	if _, err := transaction.Exec(ctx, "SELECT FROM auth.users WHERE id = $1::uuid FOR NO KEY UPDATE", userID); err != nil {
-		return fmt.Errorf("lock user: %w", err)
+func raiseSessionEpoch(ctx context.Context, transaction pgx.Tx, userID string) error {
+	if _, err := transaction.Exec(ctx, "UPDATE auth.users SET session_epoch = session_epoch + 1 WHERE id = $1::uuid", userID); err != nil {
+		return fmt.Errorf("raise session epoch: %w", err)
 	}
 	return nil
 }
 
-// revokeOtherSessions needs the user's row locked, see lockUser.
+// revokeOtherSessions comes after raiseSessionEpoch.
 func revokeOtherSessions(ctx context.Context, transaction pgx.Tx, userID, keptSessionID string, revokedAt time.Time) error {
 	_, err := transaction.Exec(ctx, `
 		UPDATE auth.sessions
@@ -564,11 +581,7 @@ func revokeOtherSessions(ctx context.Context, transaction pgx.Tx, userID, keptSe
 	return nil
 }
 
-// UpdatePassword replaces the password hash, or removes it when empty, or returns account.ErrUserNotFound.
-func (store *Store) UpdatePassword(ctx context.Context, userID, passwordHash string, updatedAt time.Time) error {
-	return updatePassword(ctx, store.pool, userID, passwordHash, updatedAt)
-}
-
+// updatePassword replaces the password hash, or returns account.ErrUserNotFound.
 func updatePassword(ctx context.Context, database executor, userID, passwordHash string, updatedAt time.Time) error {
 	tag, err := database.Exec(ctx, `
 		UPDATE auth.users
@@ -596,20 +609,6 @@ func (store *Store) ReplacePasswordHash(ctx context.Context, userID, currentHash
 	)
 	if err != nil {
 		return fmt.Errorf("replace password hash: %w", err)
-	}
-	return nil
-}
-
-// ConfirmEmail sets the confirmation time unless the address is already confirmed.
-func (store *Store) ConfirmEmail(ctx context.Context, userID string, confirmedAt time.Time) error {
-	_, err := store.pool.Exec(ctx, `
-		UPDATE auth.users
-		SET email_confirmed_at = $2, updated_at = $2
-		WHERE id = $1::uuid AND email_confirmed_at IS NULL`,
-		userID, confirmedAt,
-	)
-	if err != nil {
-		return fmt.Errorf("confirm email: %w", err)
 	}
 	return nil
 }
@@ -739,19 +738,25 @@ func (store *Store) whyLinkRefused(ctx context.Context, hash []byte, purpose acc
 // RevokeAllSessions ends every open session of the user.
 func (store *Store) RevokeAllSessions(ctx context.Context, userID string, revokedAt time.Time) error {
 	return pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
-		if err := lockUser(ctx, transaction, userID); err != nil {
+		if err := raiseSessionEpoch(ctx, transaction, userID); err != nil {
 			return err
 		}
-		if _, err := transaction.Exec(ctx, `
-			UPDATE auth.sessions
-			SET revoked_at = $2
-			WHERE user_id = $1::uuid AND revoked_at IS NULL`,
-			userID, revokedAt,
-		); err != nil {
-			return fmt.Errorf("revoke all sessions: %w", err)
-		}
-		return nil
+		return revokeAllSessions(ctx, transaction, userID, revokedAt)
 	})
+}
+
+// revokeAllSessions comes after raiseSessionEpoch.
+func revokeAllSessions(ctx context.Context, transaction pgx.Tx, userID string, revokedAt time.Time) error {
+	_, err := transaction.Exec(ctx, `
+		UPDATE auth.sessions
+		SET revoked_at = $2
+		WHERE user_id = $1::uuid AND revoked_at IS NULL`,
+		userID, revokedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("revoke all sessions: %w", err)
+	}
+	return nil
 }
 
 // UseOneTimeCode checks the account's failed codes and uses the code in one statement, then counts

@@ -164,11 +164,9 @@ func (service *Service) completeVerification(ctx context.Context, used UsedOneTi
 	if !user.DeletedAt.IsZero() {
 		return SignedIn{}, ErrUserNotFound
 	}
-	if err := service.claimAddress(ctx, user, purpose != PurposeEmailConfirmation, now); err != nil {
+	user, err = service.claimAddress(ctx, user, purpose != PurposeEmailConfirmation, now)
+	if err != nil {
 		return SignedIn{}, err
-	}
-	if user.EmailConfirmedAt.IsZero() {
-		user.EmailConfirmedAt = now
 	}
 	// A recovery or invitation link is a fresh proof of the address: its session may set the
 	// password without another one.
@@ -180,19 +178,28 @@ func (service *Service) completeVerification(ctx context.Context, used UsedOneTi
 // An unconfirmed account may have been created by someone else with this address and a password
 // they know. With lockOutEarlierAccess, its password is removed and its sessions are ended first,
 // so that only the mailbox owner keeps access.
-func (service *Service) claimAddress(ctx context.Context, user User, lockOutEarlierAccess bool, now time.Time) error {
-	if user.EmailConfirmedAt.IsZero() && lockOutEarlierAccess {
-		if err := service.dependencies.Store.UpdatePassword(ctx, user.ID, "", now); err != nil {
-			return fmt.Errorf("remove password of unconfirmed account: %w", err)
-		}
-		if err := service.dependencies.Store.RevokeAllSessions(ctx, user.ID, now); err != nil {
-			return fmt.Errorf("revoke sessions of unconfirmed account: %w", err)
-		}
+//
+// It returns the user as they are afterwards, for the sign-in that follows.
+func (service *Service) claimAddress(ctx context.Context, user User, lockOutEarlierAccess bool, now time.Time) (User, error) {
+	if !user.EmailConfirmedAt.IsZero() {
+		return user, nil
 	}
-	if err := service.dependencies.Store.ConfirmEmail(ctx, user.ID, now); err != nil {
-		return fmt.Errorf("confirm email: %w", err)
+	claimed, err := service.dependencies.Store.UpdateUser(ctx, user.ID, func(stored *StoredUser) error {
+		if !stored.EmailConfirmedAt.IsZero() {
+			// Another link or code came first.
+			return nil
+		}
+		stored.EmailConfirmedAt = now
+		if lockOutEarlierAccess {
+			stored.PasswordHash = ""
+			stored.EndSessions = true
+		}
+		return nil
+	}, now)
+	if err != nil {
+		return User{}, fmt.Errorf("confirm email: %w", err)
 	}
-	return nil
+	return claimed, nil
 }
 
 // RequestMagicLink emails a sign-in link and code. With createUser, an unknown address gets a

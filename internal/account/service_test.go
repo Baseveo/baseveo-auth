@@ -245,7 +245,11 @@ func signUpWithOlderHash(t *testing.T, fixture fixture) {
 	require.NoError(t, err)
 	olderHash, err := password.NewHasher(olderHashing, rand.NewChaCha8([32]byte{2}), 1).Hash(alicePassword)
 	require.NoError(t, err)
-	require.NoError(t, fixture.store.UpdatePassword(t.Context(), signedUp.User.ID, olderHash, fixture.clock.Now()))
+	_, err = fixture.store.UpdateUser(t.Context(), signedUp.User.ID, func(stored *account.StoredUser) error {
+		stored.PasswordHash = olderHash
+		return nil
+	}, fixture.clock.Now())
+	require.NoError(t, err)
 }
 
 func TestSignInReplacesAPasswordHashMadeWithOlderParameters(t *testing.T) {

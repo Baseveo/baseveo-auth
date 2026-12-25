@@ -303,8 +303,13 @@ func (store *memoryStore) UpdateUser(_ context.Context, id string, change func(*
 		}
 	}
 	user.UpdatedAt = updatedAt
+	endSessions := user.EndSessions
+	user.EndSessions = false
 	store.users[id] = user
-	return user.User, nil
+	if endSessions {
+		store.endSessions(id, "")
+	}
+	return store.users[id].User, nil
 }
 
 func (store *memoryStore) RecordSignIn(_ context.Context, userID, provider string, signedInAt time.Time) (account.User, error) {
@@ -422,6 +427,9 @@ func (store *memoryStore) DeleteUser(_ context.Context, id string) error {
 func (store *memoryStore) StartSession(_ context.Context, newSession account.NewSession) (account.Session, error) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
+	if user, found := store.users[newSession.UserID]; !found || user.SessionEpoch != newSession.SessionEpoch {
+		return account.Session{}, account.ErrSessionRevoked
+	}
 	sessionID := store.newID()
 	session := &memorySession{
 		userID: newSession.UserID, aal: account.AAL1,
@@ -504,24 +512,7 @@ func (store *memoryStore) RevokeSession(_ context.Context, sessionID string, _ t
 func (store *memoryStore) RevokeOtherSessions(_ context.Context, userID, keptSessionID string, _ time.Time) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
-	for sessionID, session := range store.sessions {
-		if session.userID == userID && sessionID != keptSessionID {
-			session.revoked = true
-		}
-	}
-	return nil
-}
-
-func (store *memoryStore) UpdatePassword(_ context.Context, userID, passwordHash string, updatedAt time.Time) error {
-	store.mutex.Lock()
-	defer store.mutex.Unlock()
-	user, found := store.users[userID]
-	if !found {
-		return account.ErrUserNotFound
-	}
-	user.PasswordHash = passwordHash
-	user.UpdatedAt = updatedAt
-	store.users[userID] = user
+	store.endSessions(userID, keptSessionID)
 	return nil
 }
 
@@ -531,17 +522,6 @@ func (store *memoryStore) ReplacePasswordHash(_ context.Context, userID, current
 	user, found := store.users[userID]
 	if found && user.PasswordHash == currentHash {
 		user.PasswordHash = newHash
-		store.users[userID] = user
-	}
-	return nil
-}
-
-func (store *memoryStore) ConfirmEmail(_ context.Context, userID string, confirmedAt time.Time) error {
-	store.mutex.Lock()
-	defer store.mutex.Unlock()
-	user, found := store.users[userID]
-	if found && user.EmailConfirmedAt.IsZero() {
-		user.EmailConfirmedAt = confirmedAt
 		store.users[userID] = user
 	}
 	return nil
@@ -607,12 +587,21 @@ func (store *memoryStore) UseOneTimeToken(_ context.Context, hash []byte, purpos
 func (store *memoryStore) RevokeAllSessions(_ context.Context, userID string, _ time.Time) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
-	for _, session := range store.sessions {
-		if session.userID == userID {
+	store.endSessions(userID, "")
+	return nil
+}
+
+// endSessions ends the user's sessions but one and raises their epoch. The mutex is held.
+func (store *memoryStore) endSessions(userID, keptSessionID string) {
+	for sessionID, session := range store.sessions {
+		if session.userID == userID && sessionID != keptSessionID {
 			session.revoked = true
 		}
 	}
-	return nil
+	if user, found := store.users[userID]; found {
+		user.SessionEpoch++
+		store.users[userID] = user
+	}
 }
 
 func (store *memoryStore) UseOneTimeCode(_ context.Context, userID string, purpose account.Purpose, codeHash []byte, usedAt time.Time, limits account.CodeLimits) (string, error) {

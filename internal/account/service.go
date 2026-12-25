@@ -30,6 +30,8 @@ type PasswordHasher interface {
 // AccessTokenIssuer signs access tokens.
 type AccessTokenIssuer interface {
 	Issue(subject accesstoken.Subject) (accesstoken.Token, error)
+	// IssueForRealtime signs claims, already checked, for the realtime service only.
+	IssueForRealtime(claims accesstoken.Claims, expiresAt time.Time) (accesstoken.Token, error)
 	// Claims gives the claims that a token would carry, without a signature.
 	Claims(subject accesstoken.Subject, issuedAt, expiresAt time.Time) accesstoken.Claims
 }
@@ -392,7 +394,8 @@ func (service *Service) findActiveUser(ctx context.Context, userID string) (User
 
 // openSession signs the user in with provider, or with no provider to record when the caller
 // already did, as OAuth does at the callback. method is how the user proved who they are, for
-// the amr claim. A banned or deleted user gets no session.
+// the amr claim. A banned or deleted user gets no session. user must be as read before that proof
+// was checked: when their sessions were ended together since, it gives ErrSessionRevoked.
 func (service *Service) openSession(ctx context.Context, user User, provider, method string) (SignedIn, error) {
 	return service.openSessionWithProof(ctx, user, provider, method, false)
 }
@@ -411,7 +414,7 @@ func (service *Service) openSessionWithProof(ctx context.Context, user User, pro
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("record sign-in: %w", err)
 	}
-	newSession := NewSession{UserID: user.ID, CreatedAt: now, Method: method}
+	newSession := NewSession{UserID: user.ID, SessionEpoch: user.SessionEpoch, CreatedAt: now, Method: method}
 	if reauthenticated {
 		newSession.ReauthenticatedAt = now
 	}
@@ -419,6 +422,9 @@ func (service *Service) openSessionWithProof(ctx context.Context, user User, pro
 		return service.startApplicationSession(ctx, signedInUser, newSession)
 	}
 	session, err := service.dependencies.Store.StartSession(ctx, newSession)
+	if errors.Is(err, ErrSessionRevoked) {
+		return SignedIn{}, err
+	}
 	if err != nil {
 		return SignedIn{}, fmt.Errorf("start session: %w", err)
 	}

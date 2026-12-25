@@ -62,6 +62,7 @@ func (handler *Handler) Register(router *http.ServeMux) {
 	router.HandleFunc("GET /settings", handler.settings)
 	router.HandleFunc("POST /anonymous", handler.signInAnonymously)
 	handler.registerFactors(router)
+	router.HandleFunc("POST /realtime-token", handler.realtimeToken)
 	// For the gateway only, see checkSession.
 	router.HandleFunc("POST /internal/sessions/resolve", handler.checkSession)
 	handler.registerAdmin(router)
@@ -231,6 +232,7 @@ func (handler *Handler) signUp(writer http.ResponseWriter, request *http.Request
 	switch {
 	case errors.Is(err, ErrSignUpDisabled):
 		writeError(writer, http.StatusForbidden, "signup_disabled", ErrSignUpDisabled.Error())
+	case writeSessionRevoked(writer, err):
 	case writeCredentialsError(writer, err):
 	case writeEmailUnavailable(writer, err):
 	case err != nil:
@@ -453,6 +455,7 @@ func (handler *Handler) verify(writer http.ResponseWriter, request *http.Request
 	}
 
 	switch {
+	case writeSessionRevoked(writer, err):
 	case errors.Is(err, ErrInvalidLink):
 		httperror.Write(writer, http.StatusBadRequest, httperror.Response{Error: "invalid_link", Reason: reasonOf(err), Message: err.Error()})
 	case errors.Is(err, ErrTooManyCodeAttempts):

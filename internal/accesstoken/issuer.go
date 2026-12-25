@@ -17,6 +17,9 @@ import (
 const (
 	// Audience marks tokens issued to signed-in users, as opposed to service keys.
 	Audience = basetoken.Audience
+	// RealtimeAudience marks the tokens that only realtime accepts. Every service that expects
+	// Audience refuses them.
+	RealtimeAudience = "baseveo-realtime"
 	// Role is the Postgres role that rest and storage switch to for signed-in users.
 	Role = "authenticated"
 )
@@ -61,7 +64,7 @@ type Claims struct {
 	Role      string `json:"role"`
 	SessionID string `json:"session_id"`
 	// CredentialID names the credential of a server-rendered application's request. It is not a
-	// secret, and no token carries it.
+	// secret. Access tokens have none; realtime tokens do.
 	CredentialID string `json:"credential_id,omitempty"`
 	// UserMetadata is written by the user, AppMetadata by service_role only.
 	UserMetadata map[string]json.RawMessage `json:"user_metadata"`
@@ -118,6 +121,19 @@ func (issuer *Issuer) Issue(subject Subject) (Token, error) {
 	expiresAt := issuedAt.Add(issuer.lifetime)
 
 	value, err := basetoken.Sign(issuer.Claims(subject, issuedAt, expiresAt), issuer.key)
+	if err != nil {
+		return Token{}, err
+	}
+	return Token{Value: value, ExpiresAt: expiresAt}, nil
+}
+
+// IssueForRealtime signs claims, those of a checked session, for realtime only.
+func (issuer *Issuer) IssueForRealtime(claims Claims, expiresAt time.Time) (Token, error) {
+	expiresAt = expiresAt.Truncate(time.Second)
+	claims.Audience = jwt.ClaimStrings{RealtimeAudience}
+	claims.IssuedAt = jwt.NewNumericDate(issuer.now().Truncate(time.Second))
+	claims.ExpiresAt = jwt.NewNumericDate(expiresAt)
+	value, err := basetoken.Sign(claims, issuer.key)
 	if err != nil {
 		return Token{}, err
 	}
